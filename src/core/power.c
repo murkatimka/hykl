@@ -50,7 +50,7 @@ static char *power_join_path(const char *dir, const char *name)
     return out;
 }
 
-static int control_wait(FunclerOpControl *ctrl)
+static int control_wait(HyklOpControl *ctrl)
 {
     if (ctrl == NULL) {
         return 0;
@@ -90,7 +90,7 @@ static unsigned char ascii_upper(unsigned char c)
 /* ---- directory size ----------------------------------------------------- */
 
 typedef struct {
-    FunclerOpControl *ctrl;
+    HyklOpControl *ctrl;
     uint64_t logical;
     uint64_t disk;
     uint64_t items;
@@ -161,7 +161,7 @@ static int dir_size_walk(const char *path, DirSizeState *state, bool is_root)
     return 0;
 }
 
-int funcler_op_dir_size(const char *path, FunclerOpControl *ctrl,
+int hykl_op_dir_size(const char *path, HyklOpControl *ctrl,
                         uint64_t *out_logical_bytes, uint64_t *out_disk_bytes,
                         uint64_t *out_items, uint64_t *out_dirs)
 {
@@ -200,7 +200,7 @@ int funcler_op_dir_size(const char *path, FunclerOpControl *ctrl,
 /* ---- directory comparison ----------------------------------------------- */
 
 typedef struct {
-    const FunclerDirList *list;
+    const HyklDirList *list;
 } CompareSortContext;
 
 static int compare_name_ci_cs(const char *a, size_t a_len, const char *b, size_t b_len)
@@ -228,13 +228,13 @@ static int compare_name_ci_cs(const char *a, size_t a_len, const char *b, size_t
 
 static int compare_indices(void *ctx_ptr, const void *a_ptr, const void *b_ptr)
 {
-    const FunclerDirList *list = ((const CompareSortContext *)ctx_ptr)->list;
+    const HyklDirList *list = ((const CompareSortContext *)ctx_ptr)->list;
     size_t ia = *(const size_t *)a_ptr;
     size_t ib = *(const size_t *)b_ptr;
-    const FunclerEntry *ea = &list->entries[ia];
-    const FunclerEntry *eb = &list->entries[ib];
-    const char *na = funcler_entry_name(list, ea);
-    const char *nb = funcler_entry_name(list, eb);
+    const HyklEntry *ea = &list->entries[ia];
+    const HyklEntry *eb = &list->entries[ib];
+    const char *na = hykl_entry_name(list, ea);
+    const char *nb = hykl_entry_name(list, eb);
     if (na == NULL) {
         na = "";
     }
@@ -254,8 +254,8 @@ static int compare_indices(void *ctx_ptr, const void *a_ptr, const void *b_ptr)
     return 0;
 }
 
-int funcler_dir_compare(const FunclerDirList *left, const FunclerDirList *right,
-                        FunclerDiffStatus *out_left, FunclerDiffStatus *out_right)
+int hykl_dir_compare(const HyklDirList *left, const HyklDirList *right,
+                        HyklDiffStatus *out_left, HyklDiffStatus *out_right)
 {
     if (left == NULL || right == NULL) {
         return -EINVAL;
@@ -264,10 +264,10 @@ int funcler_dir_compare(const FunclerDirList *left, const FunclerDirList *right,
         return -EINVAL;
     }
     for (size_t i = 0; i < left->count; i++) {
-        out_left[i] = FUNCLER_DIFF_ONLY_HERE;
+        out_left[i] = HYKL_DIFF_ONLY_HERE;
     }
     for (size_t i = 0; i < right->count; i++) {
-        out_right[i] = FUNCLER_DIFF_ONLY_HERE;
+        out_right[i] = HYKL_DIFF_ONLY_HERE;
     }
     if (left->count == 0 || right->count == 0) {
         return 0;
@@ -295,10 +295,10 @@ int funcler_dir_compare(const FunclerDirList *left, const FunclerDirList *right,
     while (li < left->count && ri < right->count) {
         size_t il = left_idx[li];
         size_t ir = right_idx[ri];
-        const FunclerEntry *el = &left->entries[il];
-        const FunclerEntry *er = &right->entries[ir];
-        const char *nl = funcler_entry_name(left, el);
-        const char *nr = funcler_entry_name(right, er);
+        const HyklEntry *el = &left->entries[il];
+        const HyklEntry *er = &right->entries[ir];
+        const char *nl = hykl_entry_name(left, el);
+        const char *nr = hykl_entry_name(right, er);
         if (nl == NULL) {
             nl = "";
         }
@@ -315,17 +315,17 @@ int funcler_dir_compare(const FunclerDirList *left, const FunclerDirList *right,
             continue;
         }
         if (el->size != er->size) {
-            out_left[il] = FUNCLER_DIFF_DIFF_SIZE;
-            out_right[ir] = FUNCLER_DIFF_DIFF_SIZE;
+            out_left[il] = HYKL_DIFF_DIFF_SIZE;
+            out_right[ir] = HYKL_DIFF_DIFF_SIZE;
         } else if (el->mtime_sec > er->mtime_sec) {
-            out_left[il] = FUNCLER_DIFF_NEWER;
-            out_right[ir] = FUNCLER_DIFF_OLDER;
+            out_left[il] = HYKL_DIFF_NEWER;
+            out_right[ir] = HYKL_DIFF_OLDER;
         } else if (el->mtime_sec < er->mtime_sec) {
-            out_left[il] = FUNCLER_DIFF_OLDER;
-            out_right[ir] = FUNCLER_DIFF_NEWER;
+            out_left[il] = HYKL_DIFF_OLDER;
+            out_right[ir] = HYKL_DIFF_NEWER;
         } else {
-            out_left[il] = FUNCLER_DIFF_SAME;
-            out_right[ir] = FUNCLER_DIFF_SAME;
+            out_left[il] = HYKL_DIFF_SAME;
+            out_right[ir] = HYKL_DIFF_SAME;
         }
         li++;
         ri++;
@@ -507,7 +507,7 @@ static bool append_number(char **buf, size_t *len, size_t *cap, uint64_t value, 
     return append_bytes(buf, len, cap, tmp, (size_t)n);
 }
 
-static char *apply_template(const char *name, const FunclerBatchRenameOptions *options,
+static char *apply_template(const char *name, const HyklBatchRenameOptions *options,
                             uint64_t index)
 {
     size_t name_len = strlen(name);
@@ -579,16 +579,16 @@ static char *apply_template(const char *name, const FunclerBatchRenameOptions *o
     return out;
 }
 
-static void apply_case_mode(char *s, FunclerRenameCaseMode mode)
+static void apply_case_mode(char *s, HyklRenameCaseMode mode)
 {
-    if (s == NULL || mode == FUNCLER_CASE_KEEP) {
+    if (s == NULL || mode == HYKL_CASE_KEEP) {
         return;
     }
     for (size_t i = 0; s[i] != '\0'; i++) {
         unsigned char c = (unsigned char)s[i];
-        if (mode == FUNCLER_CASE_LOWER) {
+        if (mode == HYKL_CASE_LOWER) {
             s[i] = (char)ascii_lower(c);
-        } else if (mode == FUNCLER_CASE_UPPER) {
+        } else if (mode == HYKL_CASE_UPPER) {
             s[i] = (char)ascii_upper(c);
         }
     }
@@ -616,7 +616,7 @@ static bool names_equal_exact(const char *a, const char *b)
     return a != NULL && b != NULL && strcmp(a, b) == 0;
 }
 
-void funcler_batch_rename_plan_free(char **new_names, size_t count)
+void hykl_batch_rename_plan_free(char **new_names, size_t count)
 {
     if (new_names == NULL) {
         return;
@@ -627,11 +627,11 @@ void funcler_batch_rename_plan_free(char **new_names, size_t count)
     }
 }
 
-int funcler_batch_rename_plan(const char *dir,
+int hykl_batch_rename_plan(const char *dir,
                               const char *const *old_names, size_t count,
-                              const FunclerBatchRenameOptions *options,
+                              const HyklBatchRenameOptions *options,
                               char **out_new_names,
-                              FunclerBatchRenameStatus *out_status)
+                              HyklBatchRenameStatus *out_status)
 {
     if (dir == NULL || old_names == NULL || options == NULL ||
         (count > 0 && (out_new_names == NULL || out_status == NULL))) {
@@ -642,7 +642,7 @@ int funcler_batch_rename_plan(const char *dir,
     }
     regex_t regex;
     bool has_regex = false;
-    if (options->mode == FUNCLER_BATCH_MODE_REGEX) {
+    if (options->mode == HYKL_BATCH_MODE_REGEX) {
         if (options->find == NULL) {
             return -EINVAL;
         }
@@ -654,7 +654,7 @@ int funcler_batch_rename_plan(const char *dir,
     }
     for (size_t i = 0; i < count; i++) {
         out_new_names[i] = NULL;
-        out_status[i] = FUNCLER_BATCH_STATUS_UNCHANGED;
+        out_status[i] = HYKL_BATCH_STATUS_UNCHANGED;
     }
     bool ok = true;
     unsigned int start = options->start_index == 0 ? 1u : options->start_index;
@@ -664,9 +664,9 @@ int funcler_batch_rename_plan(const char *dir,
             break;
         }
         char *generated = NULL;
-        if (options->mode == FUNCLER_BATCH_MODE_FIND_REPLACE) {
+        if (options->mode == HYKL_BATCH_MODE_FIND_REPLACE) {
             generated = replace_literal(old_names[i], options->find, options->replace);
-        } else if (options->mode == FUNCLER_BATCH_MODE_REGEX) {
+        } else if (options->mode == HYKL_BATCH_MODE_REGEX) {
             generated = replace_regex(old_names[i], &regex, options->replace);
         } else {
             generated = apply_template(old_names[i], options, (uint64_t)start + (uint64_t)i);
@@ -682,41 +682,41 @@ int funcler_batch_rename_plan(const char *dir,
         regfree(&regex);
     }
     if (!ok) {
-        funcler_batch_rename_plan_free(out_new_names, count);
+        hykl_batch_rename_plan_free(out_new_names, count);
         return -ENOMEM;
     }
 
     /* Validate names and mark unchanged entries. */
     for (size_t i = 0; i < count; i++) {
         if (!valid_new_name(out_new_names[i])) {
-            out_status[i] = FUNCLER_BATCH_STATUS_INVALID;
+            out_status[i] = HYKL_BATCH_STATUS_INVALID;
         } else if (names_equal_exact(old_names[i], out_new_names[i])) {
-            out_status[i] = FUNCLER_BATCH_STATUS_UNCHANGED;
+            out_status[i] = HYKL_BATCH_STATUS_UNCHANGED;
         } else {
-            out_status[i] = FUNCLER_BATCH_STATUS_OK;
+            out_status[i] = HYKL_BATCH_STATUS_OK;
         }
     }
 
     /* Duplicate new names inside the batch. */
     for (size_t i = 0; i < count; i++) {
-        if (out_status[i] == FUNCLER_BATCH_STATUS_INVALID) {
+        if (out_status[i] == HYKL_BATCH_STATUS_INVALID) {
             continue;
         }
         for (size_t j = i + 1; j < count; j++) {
-            if (out_status[j] == FUNCLER_BATCH_STATUS_INVALID) {
+            if (out_status[j] == HYKL_BATCH_STATUS_INVALID) {
                 continue;
             }
             if (strcmp(out_new_names[i], out_new_names[j]) == 0) {
-                if (out_status[i] != FUNCLER_BATCH_STATUS_UNCHANGED) {
-                    out_status[i] = FUNCLER_BATCH_STATUS_COLLISION;
+                if (out_status[i] != HYKL_BATCH_STATUS_UNCHANGED) {
+                    out_status[i] = HYKL_BATCH_STATUS_COLLISION;
                 }
-                if (out_status[j] != FUNCLER_BATCH_STATUS_UNCHANGED) {
-                    out_status[j] = FUNCLER_BATCH_STATUS_COLLISION;
+                if (out_status[j] != HYKL_BATCH_STATUS_UNCHANGED) {
+                    out_status[j] = HYKL_BATCH_STATUS_COLLISION;
                 }
-                if (out_status[i] == FUNCLER_BATCH_STATUS_UNCHANGED &&
-                    out_status[j] == FUNCLER_BATCH_STATUS_UNCHANGED) {
+                if (out_status[i] == HYKL_BATCH_STATUS_UNCHANGED &&
+                    out_status[j] == HYKL_BATCH_STATUS_UNCHANGED) {
                     /* Identical old names would be malformed input; flag both. */
-                    out_status[i] = FUNCLER_BATCH_STATUS_COLLISION;
+                    out_status[i] = HYKL_BATCH_STATUS_COLLISION;
                 }
             }
         }
@@ -730,7 +730,7 @@ int funcler_batch_rename_plan(const char *dir,
         free(old_devs);
         free(old_inos);
         free(old_valid);
-        funcler_batch_rename_plan_free(out_new_names, count);
+        hykl_batch_rename_plan_free(out_new_names, count);
         return -ENOMEM;
     }
     for (size_t i = 0; i < count; i++) {
@@ -739,7 +739,7 @@ int funcler_batch_rename_plan(const char *dir,
             free(old_devs);
             free(old_inos);
             free(old_valid);
-            funcler_batch_rename_plan_free(out_new_names, count);
+            hykl_batch_rename_plan_free(out_new_names, count);
             return -ENOMEM;
         }
         struct stat st;
@@ -751,7 +751,7 @@ int funcler_batch_rename_plan(const char *dir,
         free(old_path);
     }
     for (size_t i = 0; i < count; i++) {
-        if (out_status[i] != FUNCLER_BATCH_STATUS_OK) {
+        if (out_status[i] != HYKL_BATCH_STATUS_OK) {
             continue;
         }
         char *new_path = power_join_path(dir, out_new_names[i]);
@@ -759,7 +759,7 @@ int funcler_batch_rename_plan(const char *dir,
             free(old_devs);
             free(old_inos);
             free(old_valid);
-            funcler_batch_rename_plan_free(out_new_names, count);
+            hykl_batch_rename_plan_free(out_new_names, count);
             return -ENOMEM;
         }
         struct stat st;
@@ -772,7 +772,7 @@ int funcler_batch_rename_plan(const char *dir,
                 }
             }
             if (!in_batch) {
-                out_status[i] = FUNCLER_BATCH_STATUS_COLLISION;
+                out_status[i] = HYKL_BATCH_STATUS_COLLISION;
             }
         }
         free(new_path);
@@ -786,7 +786,7 @@ int funcler_batch_rename_plan(const char *dir,
 static bool unique_temp_path(const char *dir, size_t idx, unsigned int attempt, char **out_path)
 {
     char name[128];
-    int n = snprintf(name, sizeof(name), ".funcler_tmp_%ld_%zu_%u",
+    int n = snprintf(name, sizeof(name), ".hykl_tmp_%ld_%zu_%u",
                      (long)getpid(), idx, attempt);
     if (n < 0 || (size_t)n >= sizeof(name)) {
         return false;
@@ -799,13 +799,13 @@ static bool unique_temp_path(const char *dir, size_t idx, unsigned int attempt, 
     return true;
 }
 
-static void emit_progress(FunclerOpProgressCallback progress_cb, void *progress_ctx,
+static void emit_progress(HyklOpProgressCallback progress_cb, void *progress_ctx,
                           const char *path, uint64_t done, uint64_t total)
 {
     if (progress_cb == NULL) {
         return;
     }
-    FunclerOpProgress progress;
+    HyklOpProgress progress;
     memset(&progress, 0, sizeof(progress));
     progress.current_path = path != NULL ? path : "";
     progress.items_done = done;
@@ -829,11 +829,11 @@ static void rollback_temps_to_old(const char *dir, const char *const *old_names,
     (void)total;
 }
 
-int funcler_batch_rename_apply(const char *dir,
+int hykl_batch_rename_apply(const char *dir,
                                const char *const *old_names,
                                const char *const *new_names, size_t count,
-                               FunclerOpControl *ctrl,
-                               FunclerOpProgressCallback progress_cb,
+                               HyklOpControl *ctrl,
+                               HyklOpProgressCallback progress_cb,
                                void *progress_ctx)
 {
     if (dir == NULL || (count > 0 && (old_names == NULL || new_names == NULL))) {
@@ -1006,8 +1006,8 @@ typedef struct {
     size_t query_len;
     bool case_sensitive;
     bool include_hidden;
-    FunclerOpControl *ctrl;
-    FunclerSearchCallback cb;
+    HyklOpControl *ctrl;
+    HyklSearchCallback cb;
     void *ctx;
 } SearchState;
 
@@ -1110,7 +1110,7 @@ static int search_walk_dir(const char *root, const char *dir_path, const char *r
         bool is_dir = S_ISDIR(st.st_mode);
         if (!hidden || state->include_hidden) {
             if (contains_query(de->d_name, state) && state->cb != NULL) {
-                FunclerSearchItem item;
+                HyklSearchItem item;
                 item.full_path = full_path;
                 item.relative_path = rel_path;
                 item.name = de->d_name;
@@ -1137,9 +1137,9 @@ static int search_walk_dir(const char *root, const char *dir_path, const char *r
     return 0;
 }
 
-int funcler_search_walk(const char *root, const char *query, bool case_sensitive,
-                        bool include_hidden, FunclerOpControl *ctrl,
-                        FunclerSearchCallback cb, void *ctx)
+int hykl_search_walk(const char *root, const char *query, bool case_sensitive,
+                        bool include_hidden, HyklOpControl *ctrl,
+                        HyklSearchCallback cb, void *ctx)
 {
     if (root == NULL || query == NULL || root[0] == '\0') {
         return -EINVAL;

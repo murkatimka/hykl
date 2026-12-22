@@ -4,15 +4,38 @@
 #import <unistd.h>
 
 #import "BatchRenameController.h"
+#import "HyklWindow.h"
 #import "PaneViewController.h"
+#import "PinnedBarView.h"
 #import "SearchController.h"
+#import "SettingsController.h"
+#import "ThemeManager.h"
+#import "TransferPickerController.h"
 #import "vfs.h"
+
+@interface HyklSplitView : NSSplitView
+@property (nonatomic, strong) NSColor *separatorColor;
+@end
+
+@implementation HyklSplitView
+- (CGFloat)dividerThickness
+{
+    return 1.0;
+}
+- (void)drawDividerInRect:(NSRect)rect
+{
+    [self.separatorColor setFill];
+    NSRectFill(rect);
+}
+@end
 
 @interface AppDelegate : NSObject <NSApplicationDelegate, PaneViewControllerDelegate,
                                   SearchControllerDelegate, BatchRenameControllerDelegate,
+                                  PinnedBarViewDelegate, TransferPickerControllerDelegate,
                                   QLPreviewPanelDataSource, QLPreviewPanelDelegate>
-@property (nonatomic, strong) NSWindow *window;
+@property (nonatomic, strong) HyklWindow *window;
 @property (nonatomic, strong) NSSplitView *splitView;
+@property (nonatomic, strong) PinnedBarView *pinnedBar;
 @property (nonatomic, strong) PaneViewController *leftPane;
 @property (nonatomic, strong) PaneViewController *rightPane;
 @property (nonatomic, weak) PaneViewController *activePane;
@@ -20,6 +43,11 @@
 @property (nonatomic, strong, nullable) id eventMonitor;
 @property (nonatomic, strong, nullable) SearchController *searchController;
 @property (nonatomic, strong, nullable) BatchRenameController *batchRenameController;
+@property (nonatomic, strong, nullable) TransferPickerController *transferPickerController;
+@property (nonatomic, strong, nullable) SettingsController *settingsController;
+@property (nonatomic, weak, nullable) PaneViewController *transferSourcePane;
+@property (nonatomic, assign) BOOL transferMove;
+@property (nonatomic, copy) NSArray<NSString *> *recentPaths;
 @property (nonatomic, copy) NSArray<NSURL *> *pendingOpenURLs;
 @property (nonatomic, copy) NSString *archiveCacheRoot;
 @end
@@ -48,6 +76,13 @@
 - (void)closeTabOrWindowAction:(id)sender;
 - (void)nextTabAction:(id)sender;
 - (void)previousTabAction:(id)sender;
+- (void)settingsAction:(id)sender;
+- (void)showSettingsPanel;
+- (void)showTransferPickerForPane:(PaneViewController *)pane move:(BOOL)move;
+- (void)recordRecentPath:(NSString *)path;
+- (NSString *)normalizedTransferPath:(NSString *)path;
+- (NSString *)transferTitleForPath:(NSString *)path fallback:(NSString *)fallback;
+- (void)themeDidChange:(NSNotification *)notification;
 - (NSEvent *)handleMonitoredKeyDown:(NSEvent *)event;
 @end
 
@@ -56,32 +91,37 @@
 - (void)applicationDidFinishLaunching:(NSNotification *)notification
 {
     (void)notification;
-
+    HyklThemeManager *theme = [HyklThemeManager shared];
     [self buildMainMenu];
     if (self.pendingOpenURLs == nil) {
         self.pendingOpenURLs = @[];
     }
+    if (self.recentPaths == nil) {
+        self.recentPaths = @[];
+    }
     self.archiveCacheRoot = [NSTemporaryDirectory() stringByAppendingPathComponent:
-        [NSString stringWithFormat:@"funcler-archive-%d", getpid()]];
+        [NSString stringWithFormat:@"hykl-archive-%d", getpid()]];
     [[NSFileManager defaultManager] createDirectoryAtPath:self.archiveCacheRoot
                               withIntermediateDirectories:YES attributes:nil error:nil];
 
     NSRect contentRect = NSMakeRect(0.0, 0.0, 1200.0, 750.0);
-    NSWindowStyleMask styleMask = NSWindowStyleMaskTitled
-                                | NSWindowStyleMaskClosable
-                                | NSWindowStyleMaskMiniaturizable
-                                | NSWindowStyleMaskResizable;
-
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:contentRect
-                                                   styleMask:styleMask
-                                                     backing:NSBackingStoreBuffered
-                                                       defer:NO];
-    window.title = @"Funcler";
+    NSWindowStyleMask initialMask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+        | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
+        | NSWindowStyleMaskFullSizeContentView;
+    HyklWindow *window = [[HyklWindow alloc] initWithContentRect:contentRect
+                                                             styleMask:initialMask
+                                                               backing:NSBackingStoreBuffered
+                                                                 defer:NO];
+    window.title = @"Hykl";
     window.releasedWhenClosed = NO;
     window.minSize = NSMakeSize(700.0, 450.0);
+    window.backgroundColor = theme.palette.bgPrimary;
+    [window applyBorderlessMode:theme.borderlessWindow];
     [window center];
 
     NSView *contentView = [[NSView alloc] initWithFrame:contentRect];
+    contentView.wantsLayer = YES;
+    contentView.layer.backgroundColor = theme.palette.bgPrimary.CGColor;
     window.contentView = contentView;
 
     PaneViewController *leftPane = [[PaneViewController alloc] initWithInitialPath:NSHomeDirectory()];
@@ -93,24 +133,43 @@
     self.leftPane = leftPane;
     self.rightPane = rightPane;
 
-    NSSplitView *splitView = [[NSSplitView alloc] initWithFrame:contentView.bounds];
+    PinnedBarView *pinnedBar = [[PinnedBarView alloc] initWithFrame:NSZeroRect themeManager:theme];
+    pinnedBar.translatesAutoresizingMaskIntoConstraints = NO;
+    pinnedBar.delegate = self;
+    self.pinnedBar = pinnedBar;
+
+    HyklSplitView *splitView = [[HyklSplitView alloc] initWithFrame:NSZeroRect];
+    splitView.translatesAutoresizingMaskIntoConstraints = NO;
     splitView.vertical = YES;
     splitView.dividerStyle = NSSplitViewDividerStyleThin;
-    splitView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    splitView.separatorColor = theme.palette.separator;
     [splitView addArrangedSubview:leftPane.view];
     [splitView addArrangedSubview:rightPane.view];
+    [contentView addSubview:pinnedBar];
     [contentView addSubview:splitView];
+    [NSLayoutConstraint activateConstraints:@[
+        [pinnedBar.topAnchor constraintEqualToAnchor:contentView.topAnchor],
+        [pinnedBar.leadingAnchor constraintEqualToAnchor:contentView.leadingAnchor],
+        [pinnedBar.trailingAnchor constraintEqualToAnchor:contentView.trailingAnchor],
+        [pinnedBar.heightAnchor constraintEqualToConstant:32.0],
+        [splitView.topAnchor constraintEqualToAnchor:pinnedBar.bottomAnchor],
+        [splitView.leadingAnchor constraintEqualToAnchor:contentView.leadingAnchor],
+        [splitView.trailingAnchor constraintEqualToAnchor:contentView.trailingAnchor],
+        [splitView.bottomAnchor constraintEqualToAnchor:contentView.bottomAnchor],
+    ]];
     self.splitView = splitView;
-
     self.window = window;
 
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(themeDidChange:)
+                                                 name:HyklThemeDidChangeNotification
+                                               object:theme];
     [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 
     [splitView adjustSubviews];
     CGFloat half = (NSWidth(splitView.bounds) - splitView.dividerThickness) / 2.0;
     [splitView setPosition:half ofDividerAtIndex:0];
-
     [self setActivePane:leftPane focusTable:YES];
 
     __weak AppDelegate *weakSelf = self;
@@ -132,6 +191,7 @@
 - (void)applicationWillTerminate:(NSNotification *)notification
 {
     (void)notification;
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
     if (self.eventMonitor != nil) {
         [NSEvent removeMonitor:self.eventMonitor];
         self.eventMonitor = nil;
@@ -195,6 +255,9 @@
         pane.active = YES;
         self.activePane = pane;
     }
+    if (pane == self.activePane) {
+        self.pinnedBar.activePath = pane.currentPath;
+    }
     if (focusTable) {
         [pane focusTable];
     }
@@ -255,6 +318,42 @@
     [self.window performClose:nil];
 }
 
+- (void)pane:(PaneViewController *)pane didNavigateToPath:(NSString *)path
+{
+    [self recordRecentPath:path];
+    if (pane == self.activePane) {
+        self.pinnedBar.activePath = path;
+    }
+}
+
+- (void)pane:(PaneViewController *)pane didRequestTransferPickerForMove:(BOOL)move
+{
+    [self showTransferPickerForPane:pane move:move];
+}
+
+- (void)pinnedBarView:(PinnedBarView *)view didSelectSlot:(NSUInteger)slot
+{
+    (void)view;
+    [self setActivePane:self.activePane focusTable:YES];
+    [self.activePane navigateToPinnedSlot:slot];
+}
+
+- (void)transferPicker:(TransferPickerController *)picker didChooseTarget:(HyklTransferTarget *)target
+{
+    (void)picker;
+    PaneViewController *source = self.transferSourcePane;
+    BOOL move = self.transferMove;
+    self.transferSourcePane = nil;
+    if (source == nil) {
+        return;
+    }
+    if (target.isReadOnly) {
+        [source showArchiveReadOnlyStatus];
+        return;
+    }
+    [source transferSelectionToDirectory:target.path move:move];
+}
+
 - (void)pane:(PaneViewController *)pane didRequestArchivePreviewURL:(NSURL *)url
 {
     (void)pane;
@@ -270,6 +369,17 @@
 - (NSEvent *)handleMonitoredKeyDown:(NSEvent *)event
 {
     NSEventModifierFlags modifiers = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    if (event.window == self.window
+        && (modifiers & NSEventModifierFlagCommand) != 0
+        && (modifiers & (NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption)) == 0) {
+        static const unsigned short digitKeyCodes[9] = { 18, 19, 20, 21, 23, 22, 26, 28, 25 };
+        for (NSUInteger slot = 0; slot < 9; slot++) {
+            if (event.keyCode == digitKeyCodes[slot]) {
+                [self.activePane navigateToPinnedSlot:slot];
+                return nil;
+            }
+        }
+    }
     if (event.keyCode == 49
         && (modifiers & (NSEventModifierFlagCommand | NSEventModifierFlagOption | NSEventModifierFlagControl)) == 0) {
         if ([QLPreviewPanel sharedPreviewPanelExists]
@@ -489,6 +599,123 @@
     [self.batchRenameController showForDirectory:pane.currentPath names:names];
 }
 
+- (void)showSettingsPanel
+{
+    if (self.settingsController == nil) {
+        self.settingsController = [[SettingsController alloc] init];
+    }
+    [self.settingsController showSettings];
+}
+
+- (void)settingsAction:(id)sender
+{
+    (void)sender;
+    [self showSettingsPanel];
+}
+
+- (NSString *)normalizedTransferPath:(NSString *)path
+{
+    if (path.length == 0) {
+        return @"";
+    }
+    return [[path stringByExpandingTildeInPath] stringByStandardizingPath];
+}
+
+- (NSString *)transferTitleForPath:(NSString *)path fallback:(NSString *)fallback
+{
+    NSString *last = [[path stringByExpandingTildeInPath] stringByStandardizingPath].lastPathComponent;
+    return last.length > 0 ? last : fallback;
+}
+
+- (void)showTransferPickerForPane:(PaneViewController *)pane move:(BOOL)move
+{
+    NSArray<NSString *> *paths = [pane transferSelectionPaths];
+    if (paths.count == 0) {
+        NSBeep();
+        return;
+    }
+    HyklThemeManager *theme = [HyklThemeManager shared];
+    NSString *current = [self normalizedTransferPath:pane.currentPath];
+    NSMutableArray<HyklTransferTarget *> *targets = [NSMutableArray array];
+    for (NSUInteger slot = 0; slot < 9; slot++) {
+        NSString *path = [theme pinnedPathAtIndex:slot];
+        NSString *normalized = [self normalizedTransferPath:path];
+        if (path.length > 0 && ![normalized isEqualToString:current]) {
+            NSString *title = [NSString stringWithFormat:@"[%lu] %@", (unsigned long)(slot + 1),
+                               [self transferTitleForPath:path fallback:path]];
+            [targets addObject:[[HyklTransferTarget alloc] initWithTitle:title path:path readOnly:NO]];
+        }
+    }
+    PaneViewController *other = pane.otherPane;
+    if (other != nil && other.currentPath.length > 0) {
+        NSString *path = other.currentPath;
+        NSString *normalized = [self normalizedTransferPath:path];
+        if (![normalized isEqualToString:current]) {
+            NSString *title = other.isBrowsingArchive ? @"Other Pane (archive, read-only)" : @"Other Pane";
+            [targets addObject:[[HyklTransferTarget alloc] initWithTitle:title path:path
+                                                                    readOnly:other.isBrowsingArchive]];
+        }
+    }
+    NSArray<PaneViewController *> *panes = @[self.leftPane, self.rightPane];
+    for (PaneViewController *candidatePane in panes) {
+        for (NSDictionary<NSString *, id> *tab in [candidatePane tabTransferTargets]) {
+            NSString *path = [tab[@"path"] isKindOfClass:[NSString class]] ? tab[@"path"] : @"";
+            if (path.length == 0 || [[self normalizedTransferPath:path] isEqualToString:current]) {
+                continue;
+            }
+            NSString *title = [NSString stringWithFormat:@"Tab: %@", tab[@"title"] ?: [self transferTitleForPath:path fallback:path]];
+            [targets addObject:[[HyklTransferTarget alloc] initWithTitle:title path:path
+                                                                    readOnly:[tab[@"readOnly"] boolValue]]];
+        }
+    }
+    for (NSString *path in self.recentPaths) {
+        if (path.length > 0 && ![[self normalizedTransferPath:path] isEqualToString:current]) {
+            [targets addObject:[[HyklTransferTarget alloc] initWithTitle:
+                [NSString stringWithFormat:@"Recent: %@", [self transferTitleForPath:path fallback:path]]
+                                                                         path:path readOnly:NO]];
+        }
+    }
+    if (targets.count == 0) {
+        NSBeep();
+        return;
+    }
+    if (self.transferPickerController == nil) {
+        self.transferPickerController = [[TransferPickerController alloc] init];
+        self.transferPickerController.delegate = self;
+    }
+    self.transferSourcePane = pane;
+    self.transferMove = move;
+    [self.transferPickerController showWithPaths:paths targets:targets
+                                            mode:move ? HyklTransferModeMove : HyklTransferModeCopy];
+}
+
+- (void)recordRecentPath:(NSString *)path
+{
+    NSString *normalized = [self normalizedTransferPath:path];
+    if (normalized.length == 0) {
+        return;
+    }
+    NSMutableArray<NSString *> *recent = [self.recentPaths mutableCopy] ?: [NSMutableArray array];
+    [recent removeObject:normalized];
+    [recent insertObject:normalized atIndex:0];
+    if (recent.count > 15) {
+        [recent removeObjectsInRange:NSMakeRange(15, recent.count - 15)];
+    }
+    self.recentPaths = recent;
+}
+
+- (void)themeDidChange:(NSNotification *)notification
+{
+    (void)notification;
+    HyklThemeManager *theme = [HyklThemeManager shared];
+    [self.window applyBorderlessMode:theme.borderlessWindow];
+    self.window.backgroundColor = theme.palette.bgPrimary;
+    ((HyklSplitView *)self.splitView).separatorColor = theme.palette.separator;
+    [self.splitView setNeedsDisplay:YES];
+    self.pinnedBar.activePath = self.activePane.currentPath ?: @"";
+    [self.pinnedBar reloadPinnedPaths];
+}
+
 - (void)searchAction:(id)sender
 {
     (void)sender;
@@ -562,12 +789,19 @@
 {
     NSMenu *mainMenu = [[NSMenu alloc] initWithTitle:@"Main Menu"];
 
-    NSMenuItem *appMenuItem = [[NSMenuItem alloc] initWithTitle:@"Funcler"
+    NSMenuItem *appMenuItem = [[NSMenuItem alloc] initWithTitle:@"Hykl"
                                                           action:nil
                                                    keyEquivalent:@""];
     [mainMenu addItem:appMenuItem];
-    NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@"Funcler"];
-    NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"Quit Funcler"
+    NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@"Hykl"];
+    NSMenuItem *settingsItem = [[NSMenuItem alloc] initWithTitle:@"Settings…"
+                                                          action:@selector(settingsAction:)
+                                                   keyEquivalent:@","];
+    settingsItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+    settingsItem.target = self;
+    [appMenu addItem:settingsItem];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"Quit Hykl"
                                                      action:@selector(terminate:)
                                               keyEquivalent:@"q"];
     quitItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
@@ -609,7 +843,7 @@
                                                 keyEquivalent:@""];
     trashItem.target = self;
     [fileMenu addItem:trashItem];
-    NSMenuItem *deleteItem = [[NSMenuItem alloc] initWithTitle:@"Delete Permanently..."
+    NSMenuItem *deleteItem = [[NSMenuItem alloc] initWithTitle:@"Delete Permanently…"
                                                         action:@selector(deletePermanentlyAction:)
                                                  keyEquivalent:@""];
     deleteItem.target = self;
@@ -716,8 +950,8 @@
     nextTabItem.target = self;
     [viewMenu addItem:nextTabItem];
     NSMenuItem *previousTabItem = [[NSMenuItem alloc] initWithTitle:@"Previous Tab"
-                                                             action:@selector(previousTabAction:)
-                                                      keyEquivalent:@"["];
+                                                            action:@selector(previousTabAction:)
+                                                     keyEquivalent:@"["];
     previousTabItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     previousTabItem.target = self;
     [viewMenu addItem:previousTabItem];
@@ -742,13 +976,13 @@
                                                     keyEquivalent:@""];
     [mainMenu addItem:toolsMenuItem];
     NSMenu *toolsMenu = [[NSMenu alloc] initWithTitle:@"Tools"];
-    NSMenuItem *searchItem = [[NSMenuItem alloc] initWithTitle:@"Search..."
+    NSMenuItem *searchItem = [[NSMenuItem alloc] initWithTitle:@"Search…"
                                                         action:@selector(searchAction:)
                                                  keyEquivalent:@"f"];
     searchItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     searchItem.target = self;
     [toolsMenu addItem:searchItem];
-    NSMenuItem *batchItem = [[NSMenuItem alloc] initWithTitle:@"Batch Rename..."
+    NSMenuItem *batchItem = [[NSMenuItem alloc] initWithTitle:@"Batch Rename…"
                                                        action:@selector(batchRenameAction:)
                                                 keyEquivalent:@"b"];
     batchItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;

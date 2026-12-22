@@ -45,11 +45,11 @@ static double now_ms(void)
 static const char *entry_type_name(uint8_t type)
 {
     switch (type) {
-        case FUNCLER_ENTRY_FILE:
+        case HYKL_ENTRY_FILE:
             return "FILE";
-        case FUNCLER_ENTRY_DIR:
+        case HYKL_ENTRY_DIR:
             return "DIR";
-        case FUNCLER_ENTRY_SYMLINK:
+        case HYKL_ENTRY_SYMLINK:
             return "SYMLINK";
         default:
             return "OTHER";
@@ -60,9 +60,9 @@ static const char *entry_type_name(uint8_t type)
 
 static int run_bench(const char *path)
 {
-    FunclerDirList list;
+    HyklDirList list;
     double t0 = now_ms();
-    int rc = funcler_dir_read(path, &list);
+    int rc = hykl_dir_read(path, &list);
     double t1 = now_ms();
     if (rc != 0) {
         fprintf(stderr, "bench: cannot read '%s': %s (%d)\n", path, strerror(-rc), rc);
@@ -70,7 +70,7 @@ static int run_bench(const char *path)
     }
 
     double t2 = now_ms();
-    funcler_dir_sort(&list, FUNCLER_SORT_NAME, true, true);
+    hykl_dir_sort(&list, HYKL_SORT_NAME, true, true);
     double t3 = now_ms();
 
     printf("path:    %s\n", path);
@@ -83,8 +83,8 @@ static int run_bench(const char *path)
     size_t shown = list.count < BENCH_FIRST_N ? list.count : BENCH_FIRST_N;
     printf("first %zu entries:\n", shown);
     for (size_t i = 0; i < shown; i++) {
-        const FunclerEntry *e = &list.entries[i];
-        const char *name = funcler_entry_name(&list, e);
+        const HyklEntry *e = &list.entries[i];
+        const char *name = hykl_entry_name(&list, e);
         if (name == NULL) {
             name = "?";
         }
@@ -93,7 +93,7 @@ static int run_bench(const char *path)
                e->is_hidden != 0 ? "  [hidden]" : "");
     }
 
-    funcler_dir_free(&list);
+    hykl_dir_free(&list);
     return 0;
 }
 
@@ -172,12 +172,12 @@ static int write_file(const char *path, const char *content)
     return close(fd);
 }
 
-static const FunclerEntry *find_entry(const FunclerDirList *list, const char *name)
+static const HyklEntry *find_entry(const HyklDirList *list, const char *name)
 {
     size_t len = strlen(name);
     for (size_t i = 0; i < list->count; i++) {
-        const FunclerEntry *e = &list->entries[i];
-        const char *e_name = funcler_entry_name(list, e);
+        const HyklEntry *e = &list->entries[i];
+        const char *e_name = hykl_entry_name(list, e);
         if (e_name != NULL && (size_t)e->name_len == len && memcmp(e_name, name, len) == 0) {
             return e;
         }
@@ -185,14 +185,14 @@ static const FunclerEntry *find_entry(const FunclerDirList *list, const char *na
     return NULL;
 }
 
-static bool order_equals(const FunclerDirList *list, const char *const *expected, size_t expected_count)
+static bool order_equals(const HyklDirList *list, const char *const *expected, size_t expected_count)
 {
     if (list->count != expected_count) {
         return false;
     }
     for (size_t i = 0; i < expected_count; i++) {
-        const FunclerEntry *e = &list->entries[i];
-        const char *name = funcler_entry_name(list, e);
+        const HyklEntry *e = &list->entries[i];
+        const char *name = hykl_entry_name(list, e);
         if (name == NULL || strlen(name) != (size_t)e->name_len || strcmp(name, expected[i]) != 0) {
             return false;
         }
@@ -200,11 +200,11 @@ static bool order_equals(const FunclerDirList *list, const char *const *expected
     return true;
 }
 
-static bool filter_equals(const FunclerDirList *list, const char *query, bool show_hidden,
+static bool filter_equals(const HyklDirList *list, const char *query, bool show_hidden,
                           uint32_t *indices, size_t max_indices,
                           const char *const *expected, size_t expected_count)
 {
-    size_t n = funcler_dir_filter(list, query, show_hidden, indices, max_indices);
+    size_t n = hykl_dir_filter(list, query, show_hidden, indices, max_indices);
     if (n != expected_count) {
         return false;
     }
@@ -212,8 +212,8 @@ static bool filter_equals(const FunclerDirList *list, const char *query, bool sh
         if (indices[i] >= list->count) {
             return false;
         }
-        const FunclerEntry *e = &list->entries[indices[i]];
-        const char *name = funcler_entry_name(list, e);
+        const HyklEntry *e = &list->entries[indices[i]];
+        const char *name = hykl_entry_name(list, e);
         if (name == NULL || strlen(name) != (size_t)e->name_len || strcmp(name, expected[i]) != 0) {
             return false;
         }
@@ -232,13 +232,13 @@ static bool filter_equals(const FunclerDirList *list, const char *query, bool sh
     } while (0)
 
 typedef struct {
-    FunclerConflictAction action;
+    HyklConflictAction action;
     int calls;
     bool saw_dir;
 } TestConflict;
 
 typedef struct {
-    FunclerOpControl *ctrl;
+    HyklOpControl *ctrl;
     bool cancel_on_first;
     int calls;
     uint64_t items_total;
@@ -250,14 +250,14 @@ typedef struct {
 } TestContext;
 
 typedef struct {
-    FunclerOpControl *ctrl;
+    HyklOpControl *ctrl;
     const char *src;
     const char *dst_dir;
     int rc;
     atomic_bool done;
 } PauseWorker;
 
-static FunclerConflictAction test_conflict_cb(const char *src, const char *dst, bool is_dir, void *ctx)
+static HyklConflictAction test_conflict_cb(const char *src, const char *dst, bool is_dir, void *ctx)
 {
     (void)src;
     (void)dst;
@@ -269,7 +269,7 @@ static FunclerConflictAction test_conflict_cb(const char *src, const char *dst, 
     return test->conflict.action;
 }
 
-static void test_progress_cb(const FunclerOpProgress *progress, void *ctx)
+static void test_progress_cb(const HyklOpProgress *progress, void *ctx)
 {
     TestContext *test = (TestContext *)ctx;
     TestProgress *tp = &test->progress;
@@ -278,14 +278,14 @@ static void test_progress_cb(const FunclerOpProgress *progress, void *ctx)
         tp->items_total = progress->items_total;
     }
     if (tp->cancel_on_first && tp->ctrl != NULL) {
-        funcler_op_control_cancel(tp->ctrl);
+        hykl_op_control_cancel(tp->ctrl);
     }
 }
 
 static void *pause_worker_main(void *arg)
 {
     PauseWorker *w = (PauseWorker *)arg;
-    w->rc = funcler_op_copy_path(w->src, w->dst_dir, w->ctrl, NULL, NULL, NULL);
+    w->rc = hykl_op_copy_path(w->src, w->dst_dir, w->ctrl, NULL, NULL, NULL);
     atomic_store(&w->done, true);
     return NULL;
 }
@@ -385,7 +385,7 @@ static int run_ops_selftest(const char *parent)
     if (snprintf(root, sizeof(root), "%s/ops", parent) >= (int)sizeof(root)) {
         return 1;
     }
-    if (funcler_op_mkdir(root) != 0) {
+    if (hykl_op_mkdir(root) != 0) {
         fprintf(stderr, "selftest(ops): cannot create %s\n", root);
         return 1;
     }
@@ -394,12 +394,12 @@ static int run_ops_selftest(const char *parent)
     /* mkdir */
     {
         snprintf(path, sizeof(path), "%s/dir_a", root);
-        OPS_CHECK(funcler_op_mkdir(path) == 0, "mkdir must create a directory");
+        OPS_CHECK(hykl_op_mkdir(path) == 0, "mkdir must create a directory");
         OPS_CHECK(path_is_dir(path), "mkdir directory is missing");
-        OPS_CHECK(funcler_op_mkdir(path) == -EEXIST, "mkdir must fail with -EEXIST");
+        OPS_CHECK(hykl_op_mkdir(path) == -EEXIST, "mkdir must fail with -EEXIST");
         snprintf(path, sizeof(path), "%s/missing/child", root);
-        OPS_CHECK(funcler_op_mkdir(path) == -ENOENT, "mkdir must fail with -ENOENT");
-        OPS_CHECK(funcler_op_mkdir(NULL) == -EINVAL, "mkdir must reject NULL");
+        OPS_CHECK(hykl_op_mkdir(path) == -ENOENT, "mkdir must fail with -ENOENT");
+        OPS_CHECK(hykl_op_mkdir(NULL) == -EINVAL, "mkdir must reject NULL");
     }
 
     /* rename */
@@ -408,13 +408,13 @@ static int run_ops_selftest(const char *parent)
         snprintf(dst, sizeof(dst), "%s/ren_b.txt", root);
         snprintf(path, sizeof(path), "%s/ren_c.txt", root);
         OPS_CHECK(write_file(src, "A") == 0, "cannot create rename source");
-        OPS_CHECK(funcler_op_rename(src, dst) == 0, "rename must succeed");
+        OPS_CHECK(hykl_op_rename(src, dst) == 0, "rename must succeed");
         OPS_CHECK(!path_exists(src) && file_equals(dst, "A"), "rename result is wrong");
         OPS_CHECK(write_file(path, "C") == 0, "cannot create rename collision file");
-        OPS_CHECK(funcler_op_rename(dst, path) == -EEXIST, "rename must fail with -EEXIST");
+        OPS_CHECK(hykl_op_rename(dst, path) == -EEXIST, "rename must fail with -EEXIST");
         OPS_CHECK(file_equals(dst, "A") && file_equals(path, "C"),
                   "rename EEXIST must preserve both files");
-        OPS_CHECK(funcler_op_rename(NULL, dst) == -EINVAL, "rename must reject NULL");
+        OPS_CHECK(hykl_op_rename(NULL, dst) == -EINVAL, "rename must reject NULL");
     }
 
     /* copy file: basic, SKIP, KEEP_BOTH, REPLACE, self-copy, CANCEL_ALL, apply-all */
@@ -422,39 +422,39 @@ static int run_ops_selftest(const char *parent)
         snprintf(src, sizeof(src), "%s/src.txt", root);
         snprintf(dst, sizeof(dst), "%s/dst", root);
         snprintf(path, sizeof(path), "%s/src.txt", root); /* source inside dst is not used */
-        OPS_CHECK(funcler_op_mkdir(dst) == 0, "cannot create copy destination directory");
+        OPS_CHECK(hykl_op_mkdir(dst) == 0, "cannot create copy destination directory");
         OPS_CHECK(write_file(src, "one") == 0, "cannot create copy source");
 
-        OPS_CHECK(funcler_op_copy_path(src, dst, NULL, NULL, NULL, NULL) == 0, "basic copy failed");
+        OPS_CHECK(hykl_op_copy_path(src, dst, NULL, NULL, NULL, NULL) == 0, "basic copy failed");
         snprintf(path, sizeof(path), "%s/src.txt", dst);
         OPS_CHECK(file_equals(path, "one") && file_equals(src, "one"),
                   "basic copy content is wrong");
 
-        TestContext tc; memset(&tc, 0, sizeof(tc)); tc.conflict.action = FUNCLER_CONFLICT_SKIP;
+        TestContext tc; memset(&tc, 0, sizeof(tc)); tc.conflict.action = HYKL_CONFLICT_SKIP;
         OPS_CHECK(write_file_replace(src, "two"), "cannot update copy source");
         OPS_CHECK(write_file_replace(path, "existing"), "cannot seed destination");
-        OPS_CHECK(funcler_op_copy_path(src, dst, NULL, test_progress_cb, test_conflict_cb, &tc) == 0,
+        OPS_CHECK(hykl_op_copy_path(src, dst, NULL, test_progress_cb, test_conflict_cb, &tc) == 0,
                   "copy with SKIP failed");
         OPS_CHECK(tc.conflict.calls == 1 && tc.conflict.saw_dir == false, "SKIP conflict callback call count is wrong");
         OPS_CHECK(file_equals(path, "existing"), "SKIP must not overwrite destination");
 
         memset(&tc, 0, sizeof(tc));
-        tc.conflict.action = FUNCLER_CONFLICT_KEEP_BOTH;
-        OPS_CHECK(funcler_op_copy_path(src, dst, NULL, NULL, test_conflict_cb, &tc) == 0,
+        tc.conflict.action = HYKL_CONFLICT_KEEP_BOTH;
+        OPS_CHECK(hykl_op_copy_path(src, dst, NULL, NULL, test_conflict_cb, &tc) == 0,
                   "copy with KEEP_BOTH failed");
         OPS_CHECK(tc.conflict.calls == 1, "KEEP_BOTH conflict callback call count is wrong");
         snprintf(path2, sizeof(path2), "%s/src copy.txt", dst);
         OPS_CHECK(file_equals(path, "existing") && file_equals(path2, "two"),
                   "KEEP_BOTH first copy is wrong");
-        OPS_CHECK(funcler_op_copy_path(src, dst, NULL, NULL, test_conflict_cb, &tc) == 0,
+        OPS_CHECK(hykl_op_copy_path(src, dst, NULL, NULL, test_conflict_cb, &tc) == 0,
                   "second copy with KEEP_BOTH failed");
         snprintf(path2, sizeof(path2), "%s/src copy 2.txt", dst);
         OPS_CHECK(file_equals(path2, "two"), "KEEP_BOTH second copy name/content is wrong");
 
         memset(&tc, 0, sizeof(tc));
-        tc.conflict.action = FUNCLER_CONFLICT_REPLACE;
+        tc.conflict.action = HYKL_CONFLICT_REPLACE;
         OPS_CHECK(write_file_replace(src, "three"), "cannot update copy source for REPLACE");
-        OPS_CHECK(funcler_op_copy_path(src, dst, NULL, test_progress_cb, test_conflict_cb, &tc) == 0,
+        OPS_CHECK(hykl_op_copy_path(src, dst, NULL, test_progress_cb, test_conflict_cb, &tc) == 0,
                   "copy with REPLACE failed");
         OPS_CHECK(file_equals(path, "three"), "REPLACE did not overwrite destination");
         OPS_CHECK(tc.conflict.calls == 1, "REPLACE conflict callback call count is wrong");
@@ -465,8 +465,8 @@ static int run_ops_selftest(const char *parent)
         snprintf(src, sizeof(src), "%s/self.txt", root);
         OPS_CHECK(write_file(src, "self") == 0, "cannot create self-copy source");
         memset(&tc, 0, sizeof(tc));
-        tc.conflict.action = FUNCLER_CONFLICT_SKIP;
-        OPS_CHECK(funcler_op_copy_path(src, root, NULL, NULL, test_conflict_cb, &tc) == 0,
+        tc.conflict.action = HYKL_CONFLICT_SKIP;
+        OPS_CHECK(hykl_op_copy_path(src, root, NULL, NULL, test_conflict_cb, &tc) == 0,
                   "self-directory copy failed");
         OPS_CHECK(tc.conflict.calls == 0, "same-inode conflict must not invoke the callback");
         snprintf(path, sizeof(path), "%s/self copy.txt", root);
@@ -476,20 +476,20 @@ static int run_ops_selftest(const char *parent)
         snprintf(src, sizeof(src), "%s/src.txt", root);
         OPS_CHECK(write_file_replace(src, "four"), "cannot update source for CANCEL_ALL");
         memset(&tc, 0, sizeof(tc));
-        tc.conflict.action = FUNCLER_CONFLICT_CANCEL_ALL;
-        OPS_CHECK(funcler_op_copy_path(src, dst, NULL, NULL, test_conflict_cb, &tc) == -ECANCELED,
+        tc.conflict.action = HYKL_CONFLICT_CANCEL_ALL;
+        OPS_CHECK(hykl_op_copy_path(src, dst, NULL, NULL, test_conflict_cb, &tc) == -ECANCELED,
                   "CANCEL_ALL conflict must return -ECANCELED");
         OPS_CHECK(tc.conflict.calls == 1 && file_equals(src, "four"), "CANCEL_ALL must preserve source");
 
         /* apply_all on control suppresses the conflict callback. */
-        FunclerOpControl control;
-        OPS_CHECK(funcler_op_control_init(&control) == 0, "control init failed");
-        funcler_op_control_set_apply_all(&control, FUNCLER_CONFLICT_REPLACE);
+        HyklOpControl control;
+        OPS_CHECK(hykl_op_control_init(&control) == 0, "control init failed");
+        hykl_op_control_set_apply_all(&control, HYKL_CONFLICT_REPLACE);
         memset(&tc, 0, sizeof(tc));
-        tc.conflict.action = FUNCLER_CONFLICT_SKIP;
+        tc.conflict.action = HYKL_CONFLICT_SKIP;
         OPS_CHECK(write_file_replace(src, "five"), "cannot update source for apply-all");
-        int rc = funcler_op_copy_path(src, dst, &control, NULL, test_conflict_cb, &tc);
-        funcler_op_control_destroy(&control);
+        int rc = hykl_op_copy_path(src, dst, &control, NULL, test_conflict_cb, &tc);
+        hykl_op_control_destroy(&control);
         OPS_CHECK(rc == 0 && tc.conflict.calls == 0, "apply-all must bypass conflict callback");
         snprintf(path, sizeof(path), "%s/src.txt", dst);
         OPS_CHECK(file_equals(path, "five"), "apply-all REPLACE did not replace destination");
@@ -502,8 +502,8 @@ static int run_ops_selftest(const char *parent)
         snprintf(dst, sizeof(dst), "%s/link_dst", root);
         OPS_CHECK(write_file(link_target, "target") == 0, "cannot create symlink target");
         OPS_CHECK(symlink("link_target.txt", src) == 0, "cannot create source symlink");
-        OPS_CHECK(funcler_op_mkdir(dst) == 0, "cannot create symlink copy destination");
-        OPS_CHECK(funcler_op_copy_path(src, dst, NULL, NULL, NULL, NULL) == 0, "symlink copy failed");
+        OPS_CHECK(hykl_op_mkdir(dst) == 0, "cannot create symlink copy destination");
+        OPS_CHECK(hykl_op_copy_path(src, dst, NULL, NULL, NULL, NULL) == 0, "symlink copy failed");
         snprintf(path, sizeof(path), "%s/link_src.txt", dst);
         OPS_CHECK(path_is_symlink_to(path, "link_target.txt"),
                   "copied symlink must remain a symlink with the same target");
@@ -519,15 +519,15 @@ static int run_ops_selftest(const char *parent)
         snprintf(path, sizeof(path), "%s/folder_src/sub", root);
         snprintf(path2, sizeof(path2), "%s/folder_src/root.txt", root);
         snprintf(path3, sizeof(path3), "%s/folder_src/sub/child.txt", root);
-        OPS_CHECK(funcler_op_mkdir(folder_src) == 0 && funcler_op_mkdir(path) == 0,
+        OPS_CHECK(hykl_op_mkdir(folder_src) == 0 && hykl_op_mkdir(path) == 0,
                   "cannot create source folder tree");
         OPS_CHECK(write_file(path2, "root") == 0 && write_file(path3, "child") == 0,
                   "cannot create folder files");
         snprintf(path, sizeof(path), "%s/folder_src/rel_link", root);
         OPS_CHECK(symlink("root.txt", path) == 0, "cannot create folder symlink");
-        OPS_CHECK(funcler_op_mkdir(folder_dst) == 0, "cannot create folder destination");
+        OPS_CHECK(hykl_op_mkdir(folder_dst) == 0, "cannot create folder destination");
 
-        OPS_CHECK(funcler_op_copy_path(folder_src, folder_dst, NULL, NULL, NULL, NULL) == 0,
+        OPS_CHECK(hykl_op_copy_path(folder_src, folder_dst, NULL, NULL, NULL, NULL) == 0,
                   "folder copy failed");
         snprintf(sub, sizeof(sub), "%s/folder_src/sub/child.txt", folder_dst);
         snprintf(path, sizeof(path), "%s/folder_src/root.txt", folder_dst);
@@ -536,13 +536,13 @@ static int run_ops_selftest(const char *parent)
                   "folder copy content is wrong");
         OPS_CHECK(path_is_symlink_to(path2, "root.txt"), "folder copy symlink is wrong");
 
-        TestContext tc; memset(&tc, 0, sizeof(tc)); tc.conflict.action = FUNCLER_CONFLICT_KEEP_BOTH;
-        OPS_CHECK(funcler_op_copy_path(folder_src, folder_dst, NULL, NULL, test_conflict_cb, &tc) == 0,
+        TestContext tc; memset(&tc, 0, sizeof(tc)); tc.conflict.action = HYKL_CONFLICT_KEEP_BOTH;
+        OPS_CHECK(hykl_op_copy_path(folder_src, folder_dst, NULL, NULL, test_conflict_cb, &tc) == 0,
                   "folder KEEP_BOTH copy failed");
         OPS_CHECK(tc.conflict.calls == 1 && tc.conflict.saw_dir == true, "folder KEEP_BOTH callback details are wrong");
         snprintf(path, sizeof(path), "%s/folder_src copy/sub/child.txt", folder_dst);
         OPS_CHECK(file_equals(path, "child"), "folder KEEP_BOTH first copy is missing");
-        OPS_CHECK(funcler_op_copy_path(folder_src, folder_dst, NULL, NULL, test_conflict_cb, &tc) == 0,
+        OPS_CHECK(hykl_op_copy_path(folder_src, folder_dst, NULL, NULL, test_conflict_cb, &tc) == 0,
                   "folder second KEEP_BOTH copy failed");
         snprintf(path, sizeof(path), "%s/folder_src copy 2", folder_dst);
         OPS_CHECK(path_is_dir(path), "folder KEEP_BOTH second copy name is wrong");
@@ -550,10 +550,10 @@ static int run_ops_selftest(const char *parent)
         /* MERGE into an existing folder tree. */
         char merge_dst[PATH_MAX];
         snprintf(merge_dst, sizeof(merge_dst), "%s/merge_dst", root);
-        OPS_CHECK(funcler_op_mkdir(merge_dst) == 0, "cannot create merge destination");
+        OPS_CHECK(hykl_op_mkdir(merge_dst) == 0, "cannot create merge destination");
         snprintf(path, sizeof(path), "%s/folder_src", merge_dst);
         snprintf(path2, sizeof(path2), "%s/folder_src/sub", merge_dst);
-        OPS_CHECK(funcler_op_mkdir(path) == 0 && funcler_op_mkdir(path2) == 0,
+        OPS_CHECK(hykl_op_mkdir(path) == 0 && hykl_op_mkdir(path2) == 0,
                   "cannot create merge destination tree");
         snprintf(path, sizeof(path), "%s/folder_src/keep.txt", merge_dst);
         snprintf(path2, sizeof(path2), "%s/folder_src/root.txt", merge_dst);
@@ -562,8 +562,8 @@ static int run_ops_selftest(const char *parent)
                       write_file(path3, "extra") == 0,
                   "cannot create merge destination files");
         memset(&tc, 0, sizeof(tc));
-        tc.conflict.action = FUNCLER_CONFLICT_MERGE;
-        OPS_CHECK(funcler_op_copy_path(folder_src, merge_dst, NULL, NULL, test_conflict_cb, &tc) == 0,
+        tc.conflict.action = HYKL_CONFLICT_MERGE;
+        OPS_CHECK(hykl_op_copy_path(folder_src, merge_dst, NULL, NULL, test_conflict_cb, &tc) == 0,
                   "folder MERGE failed");
         OPS_CHECK(tc.conflict.calls > 0 && tc.conflict.saw_dir == true, "MERGE conflicts were not reported");
         snprintf(path, sizeof(path), "%s/folder_src/keep.txt", merge_dst);
@@ -578,12 +578,12 @@ static int run_ops_selftest(const char *parent)
         OPS_CHECK(path_is_symlink_to(path, "root.txt"), "MERGE symlink is wrong");
 
         snprintf(path, sizeof(path), "%s/folder_src/sub", folder_src);
-        OPS_CHECK(funcler_op_copy_path(folder_src, path, NULL, NULL, NULL, NULL) == -EINVAL,
+        OPS_CHECK(hykl_op_copy_path(folder_src, path, NULL, NULL, NULL, NULL) == -EINVAL,
                   "copying a folder into its descendant must fail with -EINVAL");
-        OPS_CHECK(funcler_op_copy_path(folder_src, folder_src, NULL, NULL, NULL, NULL) == -EINVAL,
+        OPS_CHECK(hykl_op_copy_path(folder_src, folder_src, NULL, NULL, NULL, NULL) == -EINVAL,
                   "copying a folder into itself must fail with -EINVAL");
         snprintf(path, sizeof(path), "%s/no_such_file", root);
-        OPS_CHECK(funcler_op_copy_path(path, folder_dst, NULL, NULL, NULL, NULL) == -ENOENT,
+        OPS_CHECK(hykl_op_copy_path(path, folder_dst, NULL, NULL, NULL, NULL) == -ENOENT,
                   "copying a missing path must fail with -ENOENT");
     }
 
@@ -593,16 +593,16 @@ static int run_ops_selftest(const char *parent)
         char move_dst[PATH_MAX];
         snprintf(move_src, sizeof(move_src), "%s/move_src", root);
         snprintf(move_dst, sizeof(move_dst), "%s/move_dst", root);
-        OPS_CHECK(funcler_op_mkdir(move_src) == 0 && funcler_op_mkdir(move_dst) == 0,
+        OPS_CHECK(hykl_op_mkdir(move_src) == 0 && hykl_op_mkdir(move_dst) == 0,
                   "cannot create move directories");
 
         snprintf(src, sizeof(src), "%s/m.txt", move_src);
         OPS_CHECK(write_file(src, "move") == 0, "cannot create move source file");
-        OPS_CHECK(funcler_op_move_path(src, move_dst, NULL, NULL, NULL, NULL) == 0, "move failed");
+        OPS_CHECK(hykl_op_move_path(src, move_dst, NULL, NULL, NULL, NULL) == 0, "move failed");
         snprintf(dst, sizeof(dst), "%s/m.txt", move_dst);
         OPS_CHECK(!path_exists(src) && file_equals(dst, "move"), "move result is wrong");
 
-        OPS_CHECK(funcler_op_move_path(dst, move_dst, NULL, NULL, NULL, NULL) == 0,
+        OPS_CHECK(hykl_op_move_path(dst, move_dst, NULL, NULL, NULL, NULL) == 0,
                   "move to the same directory must be a no-op");
         OPS_CHECK(file_equals(dst, "move"), "move no-op must keep the file");
 
@@ -611,16 +611,16 @@ static int run_ops_selftest(const char *parent)
         snprintf(dst, sizeof(dst), "%s/n.txt", move_dst);
         OPS_CHECK(write_file(src, "new") == 0 && write_file(dst, "old") == 0,
                   "cannot seed move conflict files");
-        TestContext tc; memset(&tc, 0, sizeof(tc)); tc.conflict.action = FUNCLER_CONFLICT_SKIP;
-        OPS_CHECK(funcler_op_move_path(src, move_dst, NULL, NULL, test_conflict_cb, &tc) == 0,
+        TestContext tc; memset(&tc, 0, sizeof(tc)); tc.conflict.action = HYKL_CONFLICT_SKIP;
+        OPS_CHECK(hykl_op_move_path(src, move_dst, NULL, NULL, test_conflict_cb, &tc) == 0,
                   "move SKIP failed");
         OPS_CHECK(tc.conflict.calls == 1 && file_equals(src, "new") && file_equals(dst, "old"),
                   "move SKIP result is wrong");
 
         /* REPLACE overwrites destination and removes source. */
         memset(&tc, 0, sizeof(tc));
-        tc.conflict.action = FUNCLER_CONFLICT_REPLACE;
-        OPS_CHECK(funcler_op_move_path(src, move_dst, NULL, NULL, test_conflict_cb, &tc) == 0,
+        tc.conflict.action = HYKL_CONFLICT_REPLACE;
+        OPS_CHECK(hykl_op_move_path(src, move_dst, NULL, NULL, test_conflict_cb, &tc) == 0,
                   "move REPLACE failed");
         OPS_CHECK(tc.conflict.calls == 1 && !path_exists(src) && file_equals(dst, "new"),
                   "move REPLACE result is wrong");
@@ -631,8 +631,8 @@ static int run_ops_selftest(const char *parent)
         OPS_CHECK(write_file(src, "keepboth") == 0 && write_file(dst, "existing") == 0,
                   "cannot seed move KEEP_BOTH files");
         memset(&tc, 0, sizeof(tc));
-        tc.conflict.action = FUNCLER_CONFLICT_KEEP_BOTH;
-        OPS_CHECK(funcler_op_move_path(src, move_dst, NULL, NULL, test_conflict_cb, &tc) == 0,
+        tc.conflict.action = HYKL_CONFLICT_KEEP_BOTH;
+        OPS_CHECK(hykl_op_move_path(src, move_dst, NULL, NULL, test_conflict_cb, &tc) == 0,
                   "move KEEP_BOTH failed");
         snprintf(path, sizeof(path), "%s/p copy.txt", move_dst);
         OPS_CHECK(!path_exists(src) && file_equals(dst, "existing") && file_equals(path, "keepboth"),
@@ -641,19 +641,19 @@ static int run_ops_selftest(const char *parent)
         /* MERGE directory in move path. */
         snprintf(path, sizeof(path), "%s/dir", move_src);
         snprintf(path2, sizeof(path2), "%s/dir/sub", move_src);
-        OPS_CHECK(funcler_op_mkdir(path) == 0 && funcler_op_mkdir(path2) == 0,
+        OPS_CHECK(hykl_op_mkdir(path) == 0 && hykl_op_mkdir(path2) == 0,
                   "cannot create move merge source tree");
         snprintf(path3, sizeof(src), "%s/dir/sub/child.txt", move_src);
         OPS_CHECK(write_file(path3, "mchild") == 0, "cannot create move merge child");
         snprintf(path, sizeof(path), "%s/dir", move_dst);
-        OPS_CHECK(funcler_op_mkdir(path) == 0, "cannot create move merge destination dir");
+        OPS_CHECK(hykl_op_mkdir(path) == 0, "cannot create move merge destination dir");
         snprintf(dst, sizeof(dst), "%s/dir/existing.txt", move_dst);
         OPS_CHECK(write_file(dst, "existing") == 0, "cannot create move merge destination file");
         memset(&tc, 0, sizeof(tc));
-        tc.conflict.action = FUNCLER_CONFLICT_MERGE;
+        tc.conflict.action = HYKL_CONFLICT_MERGE;
         /* Move the source folder over the existing destination folder. */
         snprintf(path, sizeof(path), "%s/dir", move_src);
-        OPS_CHECK(funcler_op_move_path(path, move_dst, NULL, NULL, test_conflict_cb, &tc) == 0,
+        OPS_CHECK(hykl_op_move_path(path, move_dst, NULL, NULL, test_conflict_cb, &tc) == 0,
                   "move MERGE failed");
         OPS_CHECK(!path_exists(path), "move MERGE must remove the source folder");
         snprintf(path2, sizeof(path2), "%s/dir/sub/child.txt", move_dst);
@@ -663,9 +663,9 @@ static int run_ops_selftest(const char *parent)
         /* Loop prohibition. */
         snprintf(path, sizeof(path), "%s/loop", root);
         snprintf(path2, sizeof(path2), "%s/loop/child", root);
-        OPS_CHECK(funcler_op_mkdir(path) == 0 && funcler_op_mkdir(path2) == 0,
+        OPS_CHECK(hykl_op_mkdir(path) == 0 && hykl_op_mkdir(path2) == 0,
                   "cannot create loop directories");
-        OPS_CHECK(funcler_op_move_path(path, path2, NULL, NULL, NULL, NULL) == -EINVAL,
+        OPS_CHECK(hykl_op_move_path(path, path2, NULL, NULL, NULL, NULL) == -EINVAL,
                   "moving a folder into its descendant must fail with -EINVAL");
         OPS_CHECK(path_is_dir(path), "failed loop move must keep the source directory");
     }
@@ -677,12 +677,12 @@ static int run_ops_selftest(const char *parent)
         snprintf(cancel_src, sizeof(cancel_src), "%s/cancel_src.txt", root);
         snprintf(cancel_dst, sizeof(cancel_dst), "%s/cancel_dst", root);
         OPS_CHECK(write_file(cancel_src, "cancel") == 0, "cannot create cancel source");
-        OPS_CHECK(funcler_op_mkdir(cancel_dst) == 0, "cannot create cancel destination");
+        OPS_CHECK(hykl_op_mkdir(cancel_dst) == 0, "cannot create cancel destination");
 
-        FunclerOpControl control;
-        OPS_CHECK(funcler_op_control_init(&control) == 0, "control init failed");
-        funcler_op_control_cancel(&control);
-        int rc = funcler_op_copy_path(cancel_src, cancel_dst, &control, NULL, NULL, NULL);
+        HyklOpControl control;
+        OPS_CHECK(hykl_op_control_init(&control) == 0, "control init failed");
+        hykl_op_control_cancel(&control);
+        int rc = hykl_op_copy_path(cancel_src, cancel_dst, &control, NULL, NULL, NULL);
         OPS_CHECK(rc == -ECANCELED, "cancelled copy must return -ECANCELED");
         snprintf(path, sizeof(path), "%s/cancel_src.txt", cancel_dst);
         OPS_CHECK(!path_exists(path) && file_equals(cancel_src, "cancel"),
@@ -690,20 +690,20 @@ static int run_ops_selftest(const char *parent)
 
         snprintf(path, sizeof(path), "%s/cancel_move.txt", root);
         OPS_CHECK(write_file(path, "cmove") == 0, "cannot create cancel move source");
-        rc = funcler_op_move_path(path, cancel_dst, &control, NULL, NULL, NULL);
+        rc = hykl_op_move_path(path, cancel_dst, &control, NULL, NULL, NULL);
         OPS_CHECK(rc == -ECANCELED, "cancelled move must return -ECANCELED");
         snprintf(path2, sizeof(path2), "%s/cancel_move.txt", cancel_dst);
         OPS_CHECK(path_exists(path) && !path_exists(path2),
                   "cancelled move must preserve source and create nothing");
-        funcler_op_control_destroy(&control);
+        hykl_op_control_destroy(&control);
 
         /* Pause via pthread_cond_wait, verify the worker is blocked, then resume. */
         snprintf(src, sizeof(src), "%s/pause_src.txt", root);
         snprintf(dst, sizeof(dst), "%s/pause_dst", root);
-        OPS_CHECK(write_file(src, "pause") == 0 && funcler_op_mkdir(dst) == 0,
+        OPS_CHECK(write_file(src, "pause") == 0 && hykl_op_mkdir(dst) == 0,
                   "cannot create pause test files");
-        OPS_CHECK(funcler_op_control_init(&control) == 0, "control init failed");
-        funcler_op_control_set_paused(&control, true);
+        OPS_CHECK(hykl_op_control_init(&control) == 0, "control init failed");
+        hykl_op_control_set_paused(&control, true);
         PauseWorker worker;
         memset(&worker, 0, sizeof(worker));
         worker.ctrl = &control;
@@ -716,9 +716,9 @@ static int run_ops_selftest(const char *parent)
         struct timespec nap = { 0, 50000000L };
         nanosleep(&nap, NULL);
         bool finished_while_paused = atomic_load(&worker.done);
-        funcler_op_control_set_paused(&control, false);
+        hykl_op_control_set_paused(&control, false);
         pthread_join(thread, NULL);
-        funcler_op_control_destroy(&control);
+        hykl_op_control_destroy(&control);
         OPS_CHECK(!finished_while_paused, "paused copy must block until resumed");
         OPS_CHECK(worker.rc == 0, "resumed copy failed");
         snprintf(path, sizeof(path), "%s/pause_src.txt", dst);
@@ -727,15 +727,15 @@ static int run_ops_selftest(const char *parent)
         /* Cancel during delete via progress callback. */
         snprintf(path, sizeof(path), "%s/cancel_del", root);
         snprintf(path2, sizeof(path2), "%s/cancel_del/keep.txt", root);
-        OPS_CHECK(funcler_op_mkdir(path) == 0 && write_file(path2, "keep") == 0,
+        OPS_CHECK(hykl_op_mkdir(path) == 0 && write_file(path2, "keep") == 0,
                   "cannot create cancel-delete tree");
-        OPS_CHECK(funcler_op_control_init(&control) == 0, "control init failed");
+        OPS_CHECK(hykl_op_control_init(&control) == 0, "control init failed");
         TestContext ctx;
         memset(&ctx, 0, sizeof(ctx));
         ctx.progress.ctrl = &control;
         ctx.progress.cancel_on_first = true;
-        rc = funcler_op_delete_recursive(path, &control, test_progress_cb, &ctx);
-        funcler_op_control_destroy(&control);
+        rc = hykl_op_delete_recursive(path, &control, test_progress_cb, &ctx);
+        hykl_op_control_destroy(&control);
         OPS_CHECK(rc == -ECANCELED, "cancelled delete must return -ECANCELED");
         OPS_CHECK(ctx.progress.calls > 0, "delete progress callback was not called");
         OPS_CHECK(path_is_dir(path) && file_equals(path2, "keep"),
@@ -746,13 +746,13 @@ static int run_ops_selftest(const char *parent)
         char victim[PATH_MAX];
         snprintf(keep_dir, sizeof(keep_dir), "%s/keep_dir", root);
         snprintf(path, sizeof(path), "%s/keep_dir/target.txt", root);
-        OPS_CHECK(funcler_op_mkdir(keep_dir) == 0 && write_file(path, "target") == 0,
+        OPS_CHECK(hykl_op_mkdir(keep_dir) == 0 && write_file(path, "target") == 0,
                   "cannot create symlink target directory");
         snprintf(victim, sizeof(victim), "%s/victim", root);
         snprintf(path, sizeof(path), "%s/victim/inner", root);
         snprintf(path2, sizeof(path2), "%s/victim/file.txt", root);
         snprintf(path3, sizeof(path3), "%s/victim/inner/deep.txt", root);
-        OPS_CHECK(funcler_op_mkdir(victim) == 0 && funcler_op_mkdir(path) == 0 &&
+        OPS_CHECK(hykl_op_mkdir(victim) == 0 && hykl_op_mkdir(path) == 0 &&
                       write_file(path2, "v") == 0 && write_file(path3, "d") == 0,
                   "cannot create delete tree");
         snprintf(path, sizeof(path), "%s/victim/link_file", root);
@@ -761,7 +761,7 @@ static int run_ops_selftest(const char *parent)
                       symlink("../keep_dir", path2) == 0,
                   "cannot create delete tree symlinks");
         memset(&ctx, 0, sizeof(ctx));
-        rc = funcler_op_delete_recursive(victim, NULL, test_progress_cb, &ctx);
+        rc = hykl_op_delete_recursive(victim, NULL, test_progress_cb, &ctx);
         OPS_CHECK(rc == 0, "delete_recursive failed");
         OPS_CHECK(!path_exists(victim), "delete_recursive must remove the tree");
         OPS_CHECK(ctx.progress.calls > 0 && ctx.progress.items_total >= 5, "delete progress totals are wrong");
@@ -774,7 +774,7 @@ static int run_ops_selftest(const char *parent)
 
 cleanup:
     if (root_created) {
-        funcler_op_delete_recursive(root, NULL, NULL, NULL);
+        hykl_op_delete_recursive(root, NULL, NULL, NULL);
     }
     return exit_code;
 }
@@ -800,7 +800,7 @@ typedef struct {
     char last_name[256];
 } PowerSearchCapture;
 
-static void power_search_cb(const FunclerSearchItem *item, void *ctx)
+static void power_search_cb(const HyklSearchItem *item, void *ctx)
 {
     PowerSearchCapture *capture = (PowerSearchCapture *)ctx;
     capture->count++;
@@ -824,19 +824,19 @@ static void power_search_cb(const FunclerSearchItem *item, void *ctx)
     }
 }
 
-static FunclerDiffStatus diff_status_for(const FunclerDirList *list,
-                                         const FunclerDiffStatus *status,
+static HyklDiffStatus diff_status_for(const HyklDirList *list,
+                                         const HyklDiffStatus *status,
                                          const char *name)
 {
     size_t len = strlen(name);
     for (size_t i = 0; i < list->count; i++) {
-        const FunclerEntry *e = &list->entries[i];
-        const char *n = funcler_entry_name(list, e);
+        const HyklEntry *e = &list->entries[i];
+        const char *n = hykl_entry_name(list, e);
         if (n != NULL && (size_t)e->name_len == len && memcmp(n, name, len) == 0) {
             return status[i];
         }
     }
-    return (FunclerDiffStatus)-1;
+    return (HyklDiffStatus)-1;
 }
 
 static int run_power_selftest(const char *parent)
@@ -848,23 +848,23 @@ static int run_power_selftest(const char *parent)
     char path3[PATH_MAX];
     bool root_created = false;
     bool outside_created = false;
-    FunclerOpControl ctrl;
+    HyklOpControl ctrl;
     bool ctrl_ready = false;
-    FunclerDirList left;
-    FunclerDirList right;
+    HyklDirList left;
+    HyklDirList right;
     memset(&left, 0, sizeof(left));
     memset(&right, 0, sizeof(right));
 
     if (snprintf(root, sizeof(root), "%s/power", parent) >= (int)sizeof(root)) {
         return 1;
     }
-    if (funcler_op_mkdir(root) != 0) {
+    if (hykl_op_mkdir(root) != 0) {
         fprintf(stderr, "selftest(power): cannot create %s\n", root);
         return 1;
     }
     root_created = true;
 
-    if (funcler_op_control_init(&ctrl) != 0) {
+    if (hykl_op_control_init(&ctrl) != 0) {
         fprintf(stderr, "selftest(power): control init failed\n");
         goto cleanup;
     }
@@ -880,7 +880,7 @@ static int run_power_selftest(const char *parent)
         snprintf(sub_dir, sizeof(sub_dir), "%s/size/sub", root);
         snprintf(outside, sizeof(outside), "%s/outside.bin", root);
         snprintf(link_path, sizeof(link_path), "%s/size/link_out", root);
-        POWER_CHECK(funcler_op_mkdir(size_dir) == 0 && funcler_op_mkdir(sub_dir) == 0,
+        POWER_CHECK(hykl_op_mkdir(size_dir) == 0 && hykl_op_mkdir(sub_dir) == 0,
                     "cannot create dir size tree");
         char big[2048];
         memset(big, 'X', sizeof(big) - 1);
@@ -896,20 +896,20 @@ static int run_power_selftest(const char *parent)
         uint64_t disk = 0;
         uint64_t items = 0;
         uint64_t dirs = 0;
-        int rc = funcler_op_dir_size(size_dir, &ctrl, &logical, &disk, &items, &dirs);
+        int rc = hykl_op_dir_size(size_dir, &ctrl, &logical, &disk, &items, &dirs);
         POWER_CHECK(rc == 0, "dir_size failed");
         POWER_CHECK(logical == 30, "logical bytes must exclude symlink target");
         POWER_CHECK(items == 3, "items must count two files and one symlink");
         POWER_CHECK(dirs == 2, "dirs must count root and subdirectory");
         POWER_CHECK(disk >= 30, "disk bytes must be sane");
-        POWER_CHECK(funcler_op_dir_size("/nonexistent/funcler-power", &ctrl, &logical, &disk,
+        POWER_CHECK(hykl_op_dir_size("/nonexistent/hykl-power", &ctrl, &logical, &disk,
                                         &items, &dirs) == -ENOENT,
                     "dir_size must fail on missing path");
-        FunclerOpControl cancel_ctrl;
-        POWER_CHECK(funcler_op_control_init(&cancel_ctrl) == 0, "cancel control init failed");
-        funcler_op_control_cancel(&cancel_ctrl);
-        rc = funcler_op_dir_size(size_dir, &cancel_ctrl, &logical, &disk, &items, &dirs);
-        funcler_op_control_destroy(&cancel_ctrl);
+        HyklOpControl cancel_ctrl;
+        POWER_CHECK(hykl_op_control_init(&cancel_ctrl) == 0, "cancel control init failed");
+        hykl_op_control_cancel(&cancel_ctrl);
+        rc = hykl_op_dir_size(size_dir, &cancel_ctrl, &logical, &disk, &items, &dirs);
+        hykl_op_control_destroy(&cancel_ctrl);
         POWER_CHECK(rc == -ECANCELED, "cancelled dir_size must return -ECANCELED");
     }
 
@@ -919,7 +919,7 @@ static int run_power_selftest(const char *parent)
         char cmp_right[PATH_MAX];
         snprintf(cmp_left, sizeof(cmp_left), "%s/cmp_left", root);
         snprintf(cmp_right, sizeof(cmp_right), "%s/cmp_right", root);
-        POWER_CHECK(funcler_op_mkdir(cmp_left) == 0 && funcler_op_mkdir(cmp_right) == 0,
+        POWER_CHECK(hykl_op_mkdir(cmp_left) == 0 && hykl_op_mkdir(cmp_right) == 0,
                     "cannot create compare dirs");
         const char *left_names[] = { "same.txt", "newer.txt", "older.txt", "diff.txt", "only_left.txt" };
         const char *right_names[] = { "same.txt", "newer.txt", "older.txt", "diff.txt", "only_right.txt" };
@@ -929,50 +929,50 @@ static int run_power_selftest(const char *parent)
             snprintf(path2, sizeof(path2), "%s/%s", cmp_right, right_names[i]);
             POWER_CHECK(write_file(path2, "12345") == 0, "cannot create right cmp file");
         }
-        POWER_CHECK(funcler_dir_read(cmp_left, &left) == 0 && funcler_dir_read(cmp_right, &right) == 0,
+        POWER_CHECK(hykl_dir_read(cmp_left, &left) == 0 && hykl_dir_read(cmp_right, &right) == 0,
                     "cannot read compare dirs");
-        FunclerEntry *e = (FunclerEntry *)find_entry(&left, "same.txt");
-        FunclerEntry *er = (FunclerEntry *)find_entry(&right, "same.txt");
+        HyklEntry *e = (HyklEntry *)find_entry(&left, "same.txt");
+        HyklEntry *er = (HyklEntry *)find_entry(&right, "same.txt");
         POWER_CHECK(e != NULL && er != NULL, "missing same entry");
         e->size = 4; e->mtime_sec = 100; er->size = 4; er->mtime_sec = 100;
-        e = (FunclerEntry *)find_entry(&left, "newer.txt");
-        er = (FunclerEntry *)find_entry(&right, "newer.txt");
+        e = (HyklEntry *)find_entry(&left, "newer.txt");
+        er = (HyklEntry *)find_entry(&right, "newer.txt");
         POWER_CHECK(e != NULL && er != NULL, "missing newer entry");
         e->size = 4; e->mtime_sec = 500; er->size = 4; er->mtime_sec = 100;
-        e = (FunclerEntry *)find_entry(&left, "older.txt");
-        er = (FunclerEntry *)find_entry(&right, "older.txt");
+        e = (HyklEntry *)find_entry(&left, "older.txt");
+        er = (HyklEntry *)find_entry(&right, "older.txt");
         POWER_CHECK(e != NULL && er != NULL, "missing older entry");
         e->size = 4; e->mtime_sec = 100; er->size = 4; er->mtime_sec = 500;
-        e = (FunclerEntry *)find_entry(&left, "diff.txt");
-        er = (FunclerEntry *)find_entry(&right, "diff.txt");
+        e = (HyklEntry *)find_entry(&left, "diff.txt");
+        er = (HyklEntry *)find_entry(&right, "diff.txt");
         POWER_CHECK(e != NULL && er != NULL, "missing diff entry");
         e->size = 3; e->mtime_sec = 100; er->size = 5; er->mtime_sec = 100;
-        FunclerDiffStatus *left_st = calloc(left.count, sizeof(FunclerDiffStatus));
-        FunclerDiffStatus *right_st = calloc(right.count, sizeof(FunclerDiffStatus));
+        HyklDiffStatus *left_st = calloc(left.count, sizeof(HyklDiffStatus));
+        HyklDiffStatus *right_st = calloc(right.count, sizeof(HyklDiffStatus));
         POWER_CHECK(left_st != NULL && right_st != NULL, "cannot allocate diff status arrays");
-        int rc = funcler_dir_compare(&left, &right, left_st, right_st);
+        int rc = hykl_dir_compare(&left, &right, left_st, right_st);
         POWER_CHECK(rc == 0, "dir_compare failed");
-        POWER_CHECK(diff_status_for(&left, left_st, "same.txt") == FUNCLER_DIFF_SAME,
+        POWER_CHECK(diff_status_for(&left, left_st, "same.txt") == HYKL_DIFF_SAME,
                     "same status mismatch");
-        POWER_CHECK(diff_status_for(&right, right_st, "same.txt") == FUNCLER_DIFF_SAME,
+        POWER_CHECK(diff_status_for(&right, right_st, "same.txt") == HYKL_DIFF_SAME,
                     "right same status mismatch");
-        POWER_CHECK(diff_status_for(&left, left_st, "newer.txt") == FUNCLER_DIFF_NEWER,
+        POWER_CHECK(diff_status_for(&left, left_st, "newer.txt") == HYKL_DIFF_NEWER,
                     "newer status mismatch");
-        POWER_CHECK(diff_status_for(&right, right_st, "newer.txt") == FUNCLER_DIFF_OLDER,
+        POWER_CHECK(diff_status_for(&right, right_st, "newer.txt") == HYKL_DIFF_OLDER,
                     "right newer status mismatch");
-        POWER_CHECK(diff_status_for(&left, left_st, "older.txt") == FUNCLER_DIFF_OLDER,
+        POWER_CHECK(diff_status_for(&left, left_st, "older.txt") == HYKL_DIFF_OLDER,
                     "older status mismatch");
-        POWER_CHECK(diff_status_for(&right, right_st, "older.txt") == FUNCLER_DIFF_NEWER,
+        POWER_CHECK(diff_status_for(&right, right_st, "older.txt") == HYKL_DIFF_NEWER,
                     "right older status mismatch");
-        POWER_CHECK(diff_status_for(&left, left_st, "diff.txt") == FUNCLER_DIFF_DIFF_SIZE,
+        POWER_CHECK(diff_status_for(&left, left_st, "diff.txt") == HYKL_DIFF_DIFF_SIZE,
                     "diff size status mismatch");
-        POWER_CHECK(diff_status_for(&left, left_st, "only_left.txt") == FUNCLER_DIFF_ONLY_HERE,
+        POWER_CHECK(diff_status_for(&left, left_st, "only_left.txt") == HYKL_DIFF_ONLY_HERE,
                     "only-left status mismatch");
-        POWER_CHECK(diff_status_for(&right, right_st, "only_left.txt") == (FunclerDiffStatus)-1,
+        POWER_CHECK(diff_status_for(&right, right_st, "only_left.txt") == (HyklDiffStatus)-1,
                     "only-left must not be in right statuses");
-        POWER_CHECK(diff_status_for(&right, right_st, "only_right.txt") == FUNCLER_DIFF_ONLY_HERE,
+        POWER_CHECK(diff_status_for(&right, right_st, "only_right.txt") == HYKL_DIFF_ONLY_HERE,
                     "only-right status mismatch");
-        POWER_CHECK(funcler_dir_compare(NULL, &right, left_st, right_st) == -EINVAL,
+        POWER_CHECK(hykl_dir_compare(NULL, &right, left_st, right_st) == -EINVAL,
                     "dir_compare must reject NULL");
         free(left_st);
         free(right_st);
@@ -982,106 +982,106 @@ static int run_power_selftest(const char *parent)
     {
         char batch_dir[PATH_MAX];
         snprintf(batch_dir, sizeof(batch_dir), "%s/batch", root);
-        POWER_CHECK(funcler_op_mkdir(batch_dir) == 0, "cannot create batch dir");
+        POWER_CHECK(hykl_op_mkdir(batch_dir) == 0, "cannot create batch dir");
 
         /* FIND_REPLACE + apply */
         char find_dir[PATH_MAX];
         snprintf(find_dir, sizeof(find_dir), "%s/find", batch_dir);
-        POWER_CHECK(funcler_op_mkdir(find_dir) == 0, "cannot create find dir");
+        POWER_CHECK(hykl_op_mkdir(find_dir) == 0, "cannot create find dir");
         snprintf(path, sizeof(path), "%s/a.txt", find_dir);
         snprintf(path2, sizeof(path2), "%s/b.txt", find_dir);
         POWER_CHECK(write_file(path, "AAA") == 0 && write_file(path2, "BBB") == 0,
                     "cannot create find files");
         const char *find_old[] = { "a.txt", "b.txt" };
         char *find_new[2] = { NULL, NULL };
-        FunclerBatchRenameStatus find_status[2];
-        FunclerBatchRenameOptions opt;
+        HyklBatchRenameStatus find_status[2];
+        HyklBatchRenameOptions opt;
         memset(&opt, 0, sizeof(opt));
-        opt.mode = FUNCLER_BATCH_MODE_FIND_REPLACE;
+        opt.mode = HYKL_BATCH_MODE_FIND_REPLACE;
         opt.find = "a";
         opt.replace = "x";
         opt.start_index = 1;
-        int rc = funcler_batch_rename_plan(find_dir, find_old, 2, &opt, find_new, find_status);
+        int rc = hykl_batch_rename_plan(find_dir, find_old, 2, &opt, find_new, find_status);
         POWER_CHECK(rc == 0, "find plan failed");
-        POWER_CHECK(strcmp(find_new[0], "x.txt") == 0 && find_status[0] == FUNCLER_BATCH_STATUS_OK,
+        POWER_CHECK(strcmp(find_new[0], "x.txt") == 0 && find_status[0] == HYKL_BATCH_STATUS_OK,
                     "find replacement result mismatch");
-        POWER_CHECK(strcmp(find_new[1], "b.txt") == 0 && find_status[1] == FUNCLER_BATCH_STATUS_UNCHANGED,
+        POWER_CHECK(strcmp(find_new[1], "b.txt") == 0 && find_status[1] == HYKL_BATCH_STATUS_UNCHANGED,
                     "find unchanged mismatch");
         const char *find_new_const[2] = { find_new[0], find_new[1] };
-        rc = funcler_batch_rename_apply(find_dir, find_old, find_new_const, 2, &ctrl, NULL, NULL);
+        rc = hykl_batch_rename_apply(find_dir, find_old, find_new_const, 2, &ctrl, NULL, NULL);
         POWER_CHECK(rc == 0, "find apply failed");
         snprintf(path, sizeof(path), "%s/x.txt", find_dir);
         snprintf(path2, sizeof(path2), "%s/a.txt", find_dir);
         POWER_CHECK(file_equals(path, "AAA") && !path_exists(path2), "find apply result wrong");
-        funcler_batch_rename_plan_free(find_new, 2);
+        hykl_batch_rename_plan_free(find_new, 2);
 
         /* REGEX with backreference + apply */
         char regex_dir[PATH_MAX];
         snprintf(regex_dir, sizeof(regex_dir), "%s/regex", batch_dir);
-        POWER_CHECK(funcler_op_mkdir(regex_dir) == 0, "cannot create regex dir");
+        POWER_CHECK(hykl_op_mkdir(regex_dir) == 0, "cannot create regex dir");
         snprintf(path, sizeof(path), "%s/img_01.jpg", regex_dir);
         snprintf(path2, sizeof(path2), "%s/img_02.jpg", regex_dir);
         POWER_CHECK(write_file(path, "one") == 0 && write_file(path2, "two") == 0,
                     "cannot create regex files");
         const char *regex_old[] = { "img_01.jpg", "img_02.jpg" };
         char *regex_new[2] = { NULL, NULL };
-        FunclerBatchRenameStatus regex_status[2];
+        HyklBatchRenameStatus regex_status[2];
         memset(&opt, 0, sizeof(opt));
-        opt.mode = FUNCLER_BATCH_MODE_REGEX;
+        opt.mode = HYKL_BATCH_MODE_REGEX;
         opt.find = "img_([0-9]+)";
         opt.replace = "photo_\\1";
         opt.start_index = 1;
-        rc = funcler_batch_rename_plan(regex_dir, regex_old, 2, &opt, regex_new, regex_status);
+        rc = hykl_batch_rename_plan(regex_dir, regex_old, 2, &opt, regex_new, regex_status);
         POWER_CHECK(rc == 0, "regex plan failed");
-        POWER_CHECK(strcmp(regex_new[0], "photo_01.jpg") == 0 && regex_status[0] == FUNCLER_BATCH_STATUS_OK,
+        POWER_CHECK(strcmp(regex_new[0], "photo_01.jpg") == 0 && regex_status[0] == HYKL_BATCH_STATUS_OK,
                     "regex replacement mismatch");
-        POWER_CHECK(strcmp(regex_new[1], "photo_02.jpg") == 0 && regex_status[1] == FUNCLER_BATCH_STATUS_OK,
+        POWER_CHECK(strcmp(regex_new[1], "photo_02.jpg") == 0 && regex_status[1] == HYKL_BATCH_STATUS_OK,
                     "regex replacement mismatch 2");
         const char *regex_new_const[2] = { regex_new[0], regex_new[1] };
-        rc = funcler_batch_rename_apply(regex_dir, regex_old, regex_new_const, 2, &ctrl, NULL, NULL);
+        rc = hykl_batch_rename_apply(regex_dir, regex_old, regex_new_const, 2, &ctrl, NULL, NULL);
         POWER_CHECK(rc == 0, "regex apply failed");
         snprintf(path, sizeof(path), "%s/photo_01.jpg", regex_dir);
         POWER_CHECK(file_equals(path, "one"), "regex apply result wrong");
-        funcler_batch_rename_plan_free(regex_new, 2);
+        hykl_batch_rename_plan_free(regex_new, 2);
 
         /* TEMPLATE {name}_{n:03d}.{ext} */
         char tpl_dir[PATH_MAX];
         snprintf(tpl_dir, sizeof(tpl_dir), "%s/template", batch_dir);
-        POWER_CHECK(funcler_op_mkdir(tpl_dir) == 0, "cannot create template dir");
+        POWER_CHECK(hykl_op_mkdir(tpl_dir) == 0, "cannot create template dir");
         snprintf(path, sizeof(path), "%s/alpha.txt", tpl_dir);
         snprintf(path2, sizeof(path2), "%s/beta.txt", tpl_dir);
         POWER_CHECK(write_file(path, "alpha") == 0 && write_file(path2, "beta") == 0,
                     "cannot create template files");
         const char *tpl_old[] = { "alpha.txt", "beta.txt" };
         char *tpl_new[2] = { NULL, NULL };
-        FunclerBatchRenameStatus tpl_status[2];
+        HyklBatchRenameStatus tpl_status[2];
         memset(&opt, 0, sizeof(opt));
-        opt.mode = FUNCLER_BATCH_MODE_TEMPLATE;
+        opt.mode = HYKL_BATCH_MODE_TEMPLATE;
         opt.template_str = "{name}_{n:03d}.{ext}";
         opt.start_index = 2;
-        rc = funcler_batch_rename_plan(tpl_dir, tpl_old, 2, &opt, tpl_new, tpl_status);
+        rc = hykl_batch_rename_plan(tpl_dir, tpl_old, 2, &opt, tpl_new, tpl_status);
         POWER_CHECK(rc == 0, "template plan failed");
-        POWER_CHECK(strcmp(tpl_new[0], "alpha_002.txt") == 0 && tpl_status[0] == FUNCLER_BATCH_STATUS_OK,
+        POWER_CHECK(strcmp(tpl_new[0], "alpha_002.txt") == 0 && tpl_status[0] == HYKL_BATCH_STATUS_OK,
                     "template substitution mismatch");
-        POWER_CHECK(strcmp(tpl_new[1], "beta_003.txt") == 0 && tpl_status[1] == FUNCLER_BATCH_STATUS_OK,
+        POWER_CHECK(strcmp(tpl_new[1], "beta_003.txt") == 0 && tpl_status[1] == HYKL_BATCH_STATUS_OK,
                     "template substitution mismatch 2");
-        opt.case_mode = FUNCLER_CASE_UPPER;
+        opt.case_mode = HYKL_CASE_UPPER;
         char *upper_new[2] = { NULL, NULL };
-        rc = funcler_batch_rename_plan(tpl_dir, tpl_old, 2, &opt, upper_new, tpl_status);
+        rc = hykl_batch_rename_plan(tpl_dir, tpl_old, 2, &opt, upper_new, tpl_status);
         POWER_CHECK(rc == 0 && strcmp(upper_new[0], "ALPHA_002.TXT") == 0,
                     "template uppercase mismatch");
-        funcler_batch_rename_plan_free(upper_new, 2);
+        hykl_batch_rename_plan_free(upper_new, 2);
         const char *tpl_new_const[2] = { tpl_new[0], tpl_new[1] };
-        rc = funcler_batch_rename_apply(tpl_dir, tpl_old, tpl_new_const, 2, &ctrl, NULL, NULL);
+        rc = hykl_batch_rename_apply(tpl_dir, tpl_old, tpl_new_const, 2, &ctrl, NULL, NULL);
         POWER_CHECK(rc == 0, "template apply failed");
         snprintf(path, sizeof(path), "%s/beta_003.txt", tpl_dir);
         POWER_CHECK(file_equals(path, "beta"), "template apply result wrong");
-        funcler_batch_rename_plan_free(tpl_new, 2);
+        hykl_batch_rename_plan_free(tpl_new, 2);
 
         /* INVALID and COLLISION detection */
         char bad_dir[PATH_MAX];
         snprintf(bad_dir, sizeof(bad_dir), "%s/bad", batch_dir);
-        POWER_CHECK(funcler_op_mkdir(bad_dir) == 0, "cannot create bad dir");
+        POWER_CHECK(hykl_op_mkdir(bad_dir) == 0, "cannot create bad dir");
         snprintf(path, sizeof(path), "%s/one.txt", bad_dir);
         snprintf(path2, sizeof(path2), "%s/two.txt", bad_dir);
         snprintf(path3, sizeof(path3), "%s/existing.txt", bad_dir);
@@ -1090,50 +1090,50 @@ static int run_power_selftest(const char *parent)
                     "cannot create bad files");
         const char *bad_old[] = { "one.txt" };
         char *bad_new[1] = { NULL };
-        FunclerBatchRenameStatus bad_status[1];
+        HyklBatchRenameStatus bad_status[1];
         memset(&opt, 0, sizeof(opt));
-        opt.mode = FUNCLER_BATCH_MODE_TEMPLATE;
+        opt.mode = HYKL_BATCH_MODE_TEMPLATE;
         opt.template_str = "sub/name";
-        rc = funcler_batch_rename_plan(bad_dir, bad_old, 1, &opt, bad_new, bad_status);
-        POWER_CHECK(rc == 0 && bad_status[0] == FUNCLER_BATCH_STATUS_INVALID,
+        rc = hykl_batch_rename_plan(bad_dir, bad_old, 1, &opt, bad_new, bad_status);
+        POWER_CHECK(rc == 0 && bad_status[0] == HYKL_BATCH_STATUS_INVALID,
                     "slash name must be INVALID");
-        funcler_batch_rename_plan_free(bad_new, 1);
+        hykl_batch_rename_plan_free(bad_new, 1);
 
         const char *coll_old[] = { "one.txt" };
         char *coll_new[1] = { NULL };
-        FunclerBatchRenameStatus coll_status[1];
+        HyklBatchRenameStatus coll_status[1];
         memset(&opt, 0, sizeof(opt));
-        opt.mode = FUNCLER_BATCH_MODE_FIND_REPLACE;
+        opt.mode = HYKL_BATCH_MODE_FIND_REPLACE;
         opt.find = "one";
         opt.replace = "existing";
-        rc = funcler_batch_rename_plan(bad_dir, coll_old, 1, &opt, coll_new, coll_status);
-        POWER_CHECK(rc == 0 && coll_status[0] == FUNCLER_BATCH_STATUS_COLLISION,
+        rc = hykl_batch_rename_plan(bad_dir, coll_old, 1, &opt, coll_new, coll_status);
+        POWER_CHECK(rc == 0 && coll_status[0] == HYKL_BATCH_STATUS_COLLISION,
                     "existing on-disk file must be COLLISION");
-        funcler_batch_rename_plan_free(coll_new, 1);
+        hykl_batch_rename_plan_free(coll_new, 1);
 
         const char *dup_old[] = { "one.txt", "two.txt" };
         char *dup_new[2] = { NULL, NULL };
-        FunclerBatchRenameStatus dup_status[2];
+        HyklBatchRenameStatus dup_status[2];
         memset(&opt, 0, sizeof(opt));
-        opt.mode = FUNCLER_BATCH_MODE_TEMPLATE;
+        opt.mode = HYKL_BATCH_MODE_TEMPLATE;
         opt.template_str = "same.txt";
-        rc = funcler_batch_rename_plan(bad_dir, dup_old, 2, &opt, dup_new, dup_status);
-        POWER_CHECK(rc == 0 && dup_status[0] == FUNCLER_BATCH_STATUS_COLLISION &&
-                        dup_status[1] == FUNCLER_BATCH_STATUS_COLLISION,
+        rc = hykl_batch_rename_plan(bad_dir, dup_old, 2, &opt, dup_new, dup_status);
+        POWER_CHECK(rc == 0 && dup_status[0] == HYKL_BATCH_STATUS_COLLISION &&
+                        dup_status[1] == HYKL_BATCH_STATUS_COLLISION,
                     "duplicate batch names must be COLLISION");
-        funcler_batch_rename_plan_free(dup_new, 2);
+        hykl_batch_rename_plan_free(dup_new, 2);
 
         /* Swap names a.txt <-> b.txt */
         char swap_dir[PATH_MAX];
         snprintf(swap_dir, sizeof(swap_dir), "%s/swap", batch_dir);
-        POWER_CHECK(funcler_op_mkdir(swap_dir) == 0, "cannot create swap dir");
+        POWER_CHECK(hykl_op_mkdir(swap_dir) == 0, "cannot create swap dir");
         snprintf(path, sizeof(path), "%s/a.txt", swap_dir);
         snprintf(path2, sizeof(path2), "%s/b.txt", swap_dir);
         POWER_CHECK(write_file(path, "AAA") == 0 && write_file(path2, "BBB") == 0,
                     "cannot create swap files");
         const char *swap_old[] = { "a.txt", "b.txt" };
         const char *swap_new[] = { "b.txt", "a.txt" };
-        rc = funcler_batch_rename_apply(swap_dir, swap_old, swap_new, 2, &ctrl, NULL, NULL);
+        rc = hykl_batch_rename_apply(swap_dir, swap_old, swap_new, 2, &ctrl, NULL, NULL);
         POWER_CHECK(rc == 0, "swap apply failed");
         snprintf(path, sizeof(path), "%s/a.txt", swap_dir);
         snprintf(path2, sizeof(path2), "%s/b.txt", swap_dir);
@@ -1143,20 +1143,20 @@ static int run_power_selftest(const char *parent)
         /* Case-only rename mix.txt -> MIX.txt */
         char case_dir[PATH_MAX];
         snprintf(case_dir, sizeof(case_dir), "%s/case", batch_dir);
-        POWER_CHECK(funcler_op_mkdir(case_dir) == 0, "cannot create case dir");
+        POWER_CHECK(hykl_op_mkdir(case_dir) == 0, "cannot create case dir");
         snprintf(path, sizeof(path), "%s/mix.txt", case_dir);
         POWER_CHECK(write_file(path, "MiX") == 0, "cannot create case file");
         const char *case_old[] = { "mix.txt" };
         const char *case_new[] = { "MIX.txt" };
-        rc = funcler_batch_rename_apply(case_dir, case_old, case_new, 1, &ctrl, NULL, NULL);
+        rc = hykl_batch_rename_apply(case_dir, case_old, case_new, 1, &ctrl, NULL, NULL);
         POWER_CHECK(rc == 0, "case-only rename failed");
-        FunclerDirList case_list;
+        HyklDirList case_list;
         memset(&case_list, 0, sizeof(case_list));
-        POWER_CHECK(funcler_dir_read(case_dir, &case_list) == 0, "cannot read case dir");
+        POWER_CHECK(hykl_dir_read(case_dir, &case_list) == 0, "cannot read case dir");
         POWER_CHECK(find_entry(&case_list, "MIX.txt") != NULL &&
                         find_entry(&case_list, "mix.txt") == NULL,
                     "case-only rename result wrong");
-        funcler_dir_free(&case_list);
+        hykl_dir_free(&case_list);
         snprintf(path, sizeof(path), "%s/MIX.txt", case_dir);
         POWER_CHECK(file_equals(path, "MiX"), "case-only rename content lost");
     }
@@ -1167,8 +1167,8 @@ static int run_power_selftest(const char *parent)
         snprintf(search_dir, sizeof(search_dir), "%s/search", root);
         snprintf(path, sizeof(path), "%s/search/sub", root);
         snprintf(path2, sizeof(path2), "%s/search/.hidden", root);
-        POWER_CHECK(funcler_op_mkdir(search_dir) == 0 && funcler_op_mkdir(path) == 0 &&
-                        funcler_op_mkdir(path2) == 0,
+        POWER_CHECK(hykl_op_mkdir(search_dir) == 0 && hykl_op_mkdir(path) == 0 &&
+                        hykl_op_mkdir(path2) == 0,
                     "cannot create search dirs");
         char file_path[PATH_MAX];
         snprintf(file_path, sizeof(file_path), "%s/Report.txt", search_dir);
@@ -1184,55 +1184,55 @@ static int run_power_selftest(const char *parent)
 
         PowerSearchCapture capture;
         memset(&capture, 0, sizeof(capture));
-        int rc = funcler_search_walk(search_dir, "report", false, false, &ctrl, power_search_cb, &capture);
+        int rc = hykl_search_walk(search_dir, "report", false, false, &ctrl, power_search_cb, &capture);
         POWER_CHECK(rc == 0 && capture.saw_report && capture.count == 1, "search report failed");
         POWER_CHECK(strcmp(capture.last_relative, "Report.txt") == 0, "search relative path wrong");
 
         memset(&capture, 0, sizeof(capture));
-        rc = funcler_search_walk(search_dir, "REPORT", true, false, &ctrl, power_search_cb, &capture);
+        rc = hykl_search_walk(search_dir, "REPORT", true, false, &ctrl, power_search_cb, &capture);
         POWER_CHECK(rc == 0 && capture.count == 0, "case-sensitive search must not match REPORT");
-        rc = funcler_search_walk(search_dir, "REPORT", false, false, &ctrl, power_search_cb, &capture);
+        rc = hykl_search_walk(search_dir, "REPORT", false, false, &ctrl, power_search_cb, &capture);
         POWER_CHECK(rc == 0 && capture.saw_report, "case-insensitive search failed");
 
         memset(&capture, 0, sizeof(capture));
-        rc = funcler_search_walk(search_dir, "notes", true, false, &ctrl, power_search_cb, &capture);
+        rc = hykl_search_walk(search_dir, "notes", true, false, &ctrl, power_search_cb, &capture);
         POWER_CHECK(rc == 0 && capture.saw_notes && capture.count == 1, "search notes failed");
 
         memset(&capture, 0, sizeof(capture));
-        rc = funcler_search_walk(search_dir, "secret", false, false, &ctrl, power_search_cb, &capture);
+        rc = hykl_search_walk(search_dir, "secret", false, false, &ctrl, power_search_cb, &capture);
         POWER_CHECK(rc == 0 && capture.count == 0 && !capture.saw_secret,
                     "hidden files must be skipped when include_hidden is false");
-        rc = funcler_search_walk(search_dir, "secret", false, true, &ctrl, power_search_cb, &capture);
+        rc = hykl_search_walk(search_dir, "secret", false, true, &ctrl, power_search_cb, &capture);
         POWER_CHECK(rc == 0 && capture.saw_secret, "include_hidden must descend into hidden dirs");
 
         memset(&capture, 0, sizeof(capture));
-        rc = funcler_search_walk(search_dir, "dotfile", false, false, &ctrl, power_search_cb, &capture);
+        rc = hykl_search_walk(search_dir, "dotfile", false, false, &ctrl, power_search_cb, &capture);
         POWER_CHECK(rc == 0 && capture.count == 0, "hidden dotfile must be skipped");
-        rc = funcler_search_walk(search_dir, "dotfile", false, true, &ctrl, power_search_cb, &capture);
+        rc = hykl_search_walk(search_dir, "dotfile", false, true, &ctrl, power_search_cb, &capture);
         POWER_CHECK(rc == 0 && capture.saw_dotfile, "hidden dotfile must be found when included");
 
-        FunclerOpControl cancel_ctrl;
-        POWER_CHECK(funcler_op_control_init(&cancel_ctrl) == 0, "search cancel control init failed");
-        funcler_op_control_cancel(&cancel_ctrl);
+        HyklOpControl cancel_ctrl;
+        POWER_CHECK(hykl_op_control_init(&cancel_ctrl) == 0, "search cancel control init failed");
+        hykl_op_control_cancel(&cancel_ctrl);
         memset(&capture, 0, sizeof(capture));
-        rc = funcler_search_walk(search_dir, "", false, true, &cancel_ctrl, power_search_cb, &capture);
-        funcler_op_control_destroy(&cancel_ctrl);
+        rc = hykl_search_walk(search_dir, "", false, true, &cancel_ctrl, power_search_cb, &capture);
+        hykl_op_control_destroy(&cancel_ctrl);
         POWER_CHECK(rc == -ECANCELED && capture.count == 0,
                     "cancelled search must return -ECANCELED immediately");
-        POWER_CHECK(funcler_search_walk(NULL, "x", false, false, &ctrl, power_search_cb, &capture) == -EINVAL,
+        POWER_CHECK(hykl_search_walk(NULL, "x", false, false, &ctrl, power_search_cb, &capture) == -EINVAL,
                     "search must reject NULL root");
     }
 
     exit_code = 0;
 
 cleanup:
-    funcler_dir_free(&left);
-    funcler_dir_free(&right);
+    hykl_dir_free(&left);
+    hykl_dir_free(&right);
     if (ctrl_ready) {
-        funcler_op_control_destroy(&ctrl);
+        hykl_op_control_destroy(&ctrl);
     }
     if (root_created) {
-        funcler_op_delete_recursive(root, NULL, NULL, NULL);
+        hykl_op_delete_recursive(root, NULL, NULL, NULL);
     }
     if (outside_created) {
         char outside[PATH_MAX];
@@ -1301,11 +1301,11 @@ static int run_bsdtar_selftest(char *const argv[])
     return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -EIO;
 }
 
-static const FunclerArchiveEntry *archive_find_path(const FunclerArchiveIndex *index,
+static const HyklArchiveEntry *archive_find_path(const HyklArchiveIndex *index,
                                                      const char *path)
 {
     for (size_t i = 0; i < index->count; i++) {
-        const char *candidate = funcler_archive_entry_path(index, &index->entries[i]);
+        const char *candidate = hykl_archive_entry_path(index, &index->entries[i]);
         if (candidate != NULL && strcmp(candidate, path) == 0) {
             return &index->entries[i];
         }
@@ -1313,7 +1313,7 @@ static const FunclerArchiveEntry *archive_find_path(const FunclerArchiveIndex *i
     return NULL;
 }
 
-static bool archive_has_path(const FunclerArchiveIndex *index, const char *path)
+static bool archive_has_path(const HyklArchiveIndex *index, const char *path)
 {
     return archive_find_path(index, path) != NULL;
 }
@@ -1332,14 +1332,14 @@ static int run_archive_selftest(const char *parent)
     char sparse_path[PATH_MAX];
     char extract_dir[PATH_MAX];
     char extracted[PATH_MAX];
-    FunclerArchiveIndex index;
-    FunclerArchiveIndex zip_index;
-    FunclerArchiveIndex sparse_index;
-    FunclerDirList root_list;
-    FunclerDirList sub_list;
-    FunclerDirList sparse_root;
-    FunclerDirList sparse_sub;
-    FunclerDirList filtered;
+    HyklArchiveIndex index;
+    HyklArchiveIndex zip_index;
+    HyklArchiveIndex sparse_index;
+    HyklDirList root_list;
+    HyklDirList sub_list;
+    HyklDirList sparse_root;
+    HyklDirList sparse_sub;
+    HyklDirList filtered;
     memset(&index, 0, sizeof(index));
     memset(&zip_index, 0, sizeof(zip_index));
     memset(&sparse_index, 0, sizeof(sparse_index));
@@ -1392,82 +1392,82 @@ static int run_archive_selftest(const char *parent)
                             "sub/deep/with space.txt", NULL };
     ARCHIVE_CHECK(run_bsdtar_selftest(sparse_argv) == 0,
                   "cannot create sparse archive for synthesized directories");
-    ARCHIVE_CHECK(funcler_archive_is_supported(tar_path)
-                      && funcler_archive_is_supported(zip_path)
-                      && funcler_archive_is_supported("SAMPLE.TAR.XZ")
-                      && funcler_archive_is_supported("sample.TAR")
-                      && funcler_archive_is_supported("sample.TGZ")
-                      && funcler_archive_is_supported("sample.TBZ2")
-                      && funcler_archive_is_supported("sample.TXz")
-                      && funcler_archive_is_supported("sample.tar.bz2")
-                      && !funcler_archive_is_supported("sample.tar.gz.bak"),
+    ARCHIVE_CHECK(hykl_archive_is_supported(tar_path)
+                      && hykl_archive_is_supported(zip_path)
+                      && hykl_archive_is_supported("SAMPLE.TAR.XZ")
+                      && hykl_archive_is_supported("sample.TAR")
+                      && hykl_archive_is_supported("sample.TGZ")
+                      && hykl_archive_is_supported("sample.TBZ2")
+                      && hykl_archive_is_supported("sample.TXz")
+                      && hykl_archive_is_supported("sample.tar.bz2")
+                      && !hykl_archive_is_supported("sample.tar.gz.bak"),
                   "supported-extension check failed");
 
     {
-        FunclerOpControl cancelled;
-        FunclerArchiveIndex cancelled_index;
+        HyklOpControl cancelled;
+        HyklArchiveIndex cancelled_index;
         memset(&cancelled_index, 0, sizeof(cancelled_index));
-        ARCHIVE_CHECK(funcler_op_control_init(&cancelled) == 0,
+        ARCHIVE_CHECK(hykl_op_control_init(&cancelled) == 0,
                       "cannot initialize archive cancellation control");
-        funcler_op_control_cancel(&cancelled);
-        int cancel_rc = funcler_archive_index_read(tar_path, &cancelled, &cancelled_index);
-        funcler_op_control_destroy(&cancelled);
+        hykl_op_control_cancel(&cancelled);
+        int cancel_rc = hykl_archive_index_read(tar_path, &cancelled, &cancelled_index);
+        hykl_op_control_destroy(&cancelled);
         ARCHIVE_CHECK(cancel_rc == -ECANCELED && cancelled_index.entries == NULL,
                       "archive index cancellation must terminate child and leave empty index");
     }
-    ARCHIVE_CHECK(funcler_archive_index_read(tar_path, NULL, &index) == 0,
+    ARCHIVE_CHECK(hykl_archive_index_read(tar_path, NULL, &index) == 0,
                   "cannot read tar archive index");
     ARCHIVE_CHECK(archive_has_path(&index, "sub/deep/with space.txt"),
                   "tar index must normalize paths and preserve spaces");
-    const FunclerArchiveEntry *link_entry = archive_find_path(&index, "sub/deep/link -> target");
-    ARCHIVE_CHECK(link_entry != NULL && link_entry->type == FUNCLER_ENTRY_SYMLINK,
+    const HyklArchiveEntry *link_entry = archive_find_path(&index, "sub/deep/link -> target");
+    ARCHIVE_CHECK(link_entry != NULL && link_entry->type == HYKL_ENTRY_SYMLINK,
                   "symlink names with spaces and arrows must parse correctly");
-    ARCHIVE_CHECK(funcler_archive_index_read(zip_path, NULL, &zip_index) == 0
+    ARCHIVE_CHECK(hykl_archive_index_read(zip_path, NULL, &zip_index) == 0
                       && archive_has_path(&zip_index, "sub/deep/with space.txt"),
                   "cannot read zip archive index");
-    ARCHIVE_CHECK(funcler_archive_list_dir(&index, "", &root_list) == 0,
+    ARCHIVE_CHECK(hykl_archive_list_dir(&index, "", &root_list) == 0,
                   "cannot list archive root");
     ARCHIVE_CHECK(find_entry(&root_list, "sub") != NULL
-                      && find_entry(&root_list, "sub")->type == FUNCLER_ENTRY_DIR,
+                      && find_entry(&root_list, "sub")->type == HYKL_ENTRY_DIR,
                   "archive root listing is missing synthesized sub directory");
-    funcler_dir_sort(&root_list, FUNCLER_SORT_NAME, true, true);
+    hykl_dir_sort(&root_list, HYKL_SORT_NAME, true, true);
     uint32_t root_indices[16];
-    size_t root_matches = funcler_dir_filter(&root_list, "sub", false, root_indices, 16);
+    size_t root_matches = hykl_dir_filter(&root_list, "sub", false, root_indices, 16);
     ARCHIVE_CHECK(root_matches == 1, "archive root filtering failed");
-    ARCHIVE_CHECK(funcler_archive_list_dir(&index, "sub/deep", &sub_list) == 0,
+    ARCHIVE_CHECK(hykl_archive_list_dir(&index, "sub/deep", &sub_list) == 0,
                   "cannot list archive nested directory");
     ARCHIVE_CHECK(find_entry(&sub_list, "with space.txt") != NULL,
                   "nested listing must preserve spaces in member names");
-    funcler_dir_sort(&sub_list, FUNCLER_SORT_MTIME, false, true);
+    hykl_dir_sort(&sub_list, HYKL_SORT_MTIME, false, true);
     uint32_t sub_indices[16];
-    size_t sub_matches = funcler_dir_filter(&sub_list, "space", false, sub_indices, 16);
+    size_t sub_matches = hykl_dir_filter(&sub_list, "space", false, sub_indices, 16);
     ARCHIVE_CHECK(sub_matches == 1, "nested archive filtering failed");
 
-    ARCHIVE_CHECK(funcler_archive_index_read(sparse_path, NULL, &sparse_index) == 0,
+    ARCHIVE_CHECK(hykl_archive_index_read(sparse_path, NULL, &sparse_index) == 0,
                   "cannot read sparse archive index");
     ARCHIVE_CHECK(!archive_has_path(&sparse_index, "sub")
                       && !archive_has_path(&sparse_index, "sub/deep"),
                   "sparse archive unexpectedly contains explicit parent directories");
-    ARCHIVE_CHECK(funcler_archive_list_dir(&sparse_index, "", &sparse_root) == 0,
+    ARCHIVE_CHECK(hykl_archive_list_dir(&sparse_index, "", &sparse_root) == 0,
                   "cannot synthesize sparse archive root listing");
     ARCHIVE_CHECK(find_entry(&sparse_root, "sub") != NULL
-                      && find_entry(&sparse_root, "sub")->type == FUNCLER_ENTRY_DIR,
+                      && find_entry(&sparse_root, "sub")->type == HYKL_ENTRY_DIR,
                   "missing parent directory was not synthesized");
-    ARCHIVE_CHECK(funcler_archive_list_dir(&sparse_index, "sub", &sparse_sub) == 0
+    ARCHIVE_CHECK(hykl_archive_list_dir(&sparse_index, "sub", &sparse_sub) == 0
                       && find_entry(&sparse_sub, "deep") != NULL
-                      && find_entry(&sparse_sub, "deep")->type == FUNCLER_ENTRY_DIR,
+                      && find_entry(&sparse_sub, "deep")->type == HYKL_ENTRY_DIR,
                   "missing intermediate directory was not synthesized");
 
     ARCHIVE_CHECK(snprintf(extract_dir, sizeof(extract_dir), "%s/extracted", root)
                       < (int)sizeof(extract_dir), "extract path too long");
     ARCHIVE_CHECK(mkdir(extract_dir, 0700) == 0, "cannot create extraction directory");
-    ARCHIVE_CHECK(funcler_archive_extract_member(tar_path, "sub/deep/with space.txt",
+    ARCHIVE_CHECK(hykl_archive_extract_member(tar_path, "sub/deep/with space.txt",
                                                   extract_dir, NULL, extracted,
                                                   sizeof(extracted)) == 0,
                   "cannot extract archive member");
     ARCHIVE_CHECK(file_equals(extracted, "archive payload\n"),
                   "extracted archive member contents mismatch");
-    ARCHIVE_CHECK(funcler_archive_extract_member(tar_path, "sub/deep/with space.txt",
+    ARCHIVE_CHECK(hykl_archive_extract_member(tar_path, "sub/deep/with space.txt",
                                                   extract_dir, NULL, extracted,
                                                   sizeof(extracted)) == -EEXIST,
                   "extract must refuse to overwrite existing files");
@@ -1475,24 +1475,24 @@ static int run_archive_selftest(const char *parent)
     ARCHIVE_CHECK(snprintf(unsafe_parent, sizeof(unsafe_parent), "%s/unsafe", extract_dir)
                       < (int)sizeof(unsafe_parent), "unsafe parent path too long");
     ARCHIVE_CHECK(symlink("/tmp", unsafe_parent) == 0, "cannot create unsafe extraction symlink");
-    ARCHIVE_CHECK(funcler_archive_extract_member(tar_path, "unsafe/escape", extract_dir,
+    ARCHIVE_CHECK(hykl_archive_extract_member(tar_path, "unsafe/escape", extract_dir,
                                                   NULL, extracted, sizeof(extracted)) == -EPERM,
                   "extract must reject symlinked destination parents");
-    ARCHIVE_CHECK(funcler_archive_extract_member(tar_path, "../escape", extract_dir,
+    ARCHIVE_CHECK(hykl_archive_extract_member(tar_path, "../escape", extract_dir,
                                                   NULL, extracted, sizeof(extracted)) == -EINVAL,
                   "extract must reject parent traversal");
     exit_code = 0;
 
 cleanup:
-    funcler_archive_index_free(&index);
-    funcler_archive_index_free(&zip_index);
-    funcler_archive_index_free(&sparse_index);
-    funcler_dir_free(&root_list);
-    funcler_dir_free(&sub_list);
-    funcler_dir_free(&sparse_root);
-    funcler_dir_free(&sparse_sub);
-    funcler_dir_free(&filtered);
-    (void)funcler_op_delete_recursive(root, NULL, NULL, NULL);
+    hykl_archive_index_free(&index);
+    hykl_archive_index_free(&zip_index);
+    hykl_archive_index_free(&sparse_index);
+    hykl_dir_free(&root_list);
+    hykl_dir_free(&sub_list);
+    hykl_dir_free(&sparse_root);
+    hykl_dir_free(&sparse_sub);
+    hykl_dir_free(&filtered);
+    (void)hykl_op_delete_recursive(root, NULL, NULL, NULL);
 #undef ARCHIVE_CHECK
     return exit_code;
 }
@@ -1500,7 +1500,7 @@ cleanup:
 static int run_selftest(void)
 {
     int exit_code = 1;
-    char dir_template[] = "/tmp/funcler_test_XXXXXX";
+    char dir_template[] = "/tmp/hykl_test_XXXXXX";
     char *dir = mkdtemp(dir_template);
     if (dir == NULL) {
         fprintf(stderr, "selftest: mkdtemp failed: %s\n", strerror(errno));
@@ -1508,9 +1508,9 @@ static int run_selftest(void)
     }
 
     bool ok = false;
-    FunclerWatcher *watcher = NULL;
-    FunclerDirList list;
-    FunclerDirList failed;
+    HyklWatcher *watcher = NULL;
+    HyklDirList list;
+    HyklDirList failed;
     memset(&list, 0, sizeof(list));
     memset(&failed, 0, sizeof(failed));
     char paths[TEST_PATH_COUNT][PATH_MAX];
@@ -1525,10 +1525,10 @@ static int run_selftest(void)
     }
 
     /* Watcher: timeout, create events, delete events, EV_CLEAR. */
-    watcher = funcler_watcher_create(dir);
-    SELFTEST_CHECK(watcher != NULL, "funcler_watcher_create failed");
+    watcher = hykl_watcher_create(dir);
+    SELFTEST_CHECK(watcher != NULL, "hykl_watcher_create failed");
 
-    ev = funcler_watcher_wait(watcher, TEST_QUIET_TIMEOUT_MS);
+    ev = hykl_watcher_wait(watcher, TEST_QUIET_TIMEOUT_MS);
     SELFTEST_CHECK(ev == 0, "watcher must time out while the directory is unchanged");
 
     SELFTEST_CHECK(write_file(paths[TEST_HIDDEN], "x") == 0, "cannot create .hidden");
@@ -1540,27 +1540,27 @@ static int run_selftest(void)
     SELFTEST_CHECK(chflags(paths[TEST_FLAGGED], UF_HIDDEN) == 0, "cannot set UF_HIDDEN on flagged.txt");
     SELFTEST_CHECK(write_file(paths[TEST_DELETE], "bye") == 0, "cannot create delete-me.tmp");
 
-    ev = funcler_watcher_wait(watcher, TEST_TIMEOUT_MS);
+    ev = hykl_watcher_wait(watcher, TEST_TIMEOUT_MS);
     SELFTEST_CHECK(ev == 1, "watcher must report newly created entries");
 
     SELFTEST_CHECK(unlink(paths[TEST_DELETE]) == 0, "cannot remove delete-me.tmp");
-    ev = funcler_watcher_wait(watcher, TEST_TIMEOUT_MS);
+    ev = hykl_watcher_wait(watcher, TEST_TIMEOUT_MS);
     SELFTEST_CHECK(ev == 1, "watcher must report the deleted file");
 
-    ev = funcler_watcher_wait(watcher, TEST_QUIET_TIMEOUT_MS);
+    ev = hykl_watcher_wait(watcher, TEST_QUIET_TIMEOUT_MS);
     SELFTEST_CHECK(ev == 0, "watcher event must be cleared after delivery");
 
     errno = 0;
-    FunclerWatcher *missing_watcher = funcler_watcher_create("/nonexistent/funcler-selftest");
+    HyklWatcher *missing_watcher = hykl_watcher_create("/nonexistent/hykl-selftest");
     int missing_errno = errno;
     SELFTEST_CHECK(missing_watcher == NULL, "watcher must fail on a missing directory");
     SELFTEST_CHECK(missing_errno == ENOENT, "watcher on a missing directory must fail with ENOENT");
-    SELFTEST_CHECK(funcler_watcher_create(NULL) == NULL, "watcher must reject a NULL path");
-    SELFTEST_CHECK(funcler_watcher_wait(NULL, 0) == -1, "watcher wait must reject a NULL watcher");
+    SELFTEST_CHECK(hykl_watcher_create(NULL) == NULL, "watcher must reject a NULL path");
+    SELFTEST_CHECK(hykl_watcher_wait(NULL, 0) == -1, "watcher wait must reject a NULL watcher");
 
     /* Directory listing: count, names, types, sizes, hidden flags, mtime. */
-    rc = funcler_dir_read(dir, &list);
-    SELFTEST_CHECK(rc == 0, "funcler_dir_read failed");
+    rc = hykl_dir_read(dir, &list);
+    SELFTEST_CHECK(rc == 0, "hykl_dir_read failed");
     SELFTEST_CHECK(list.count == 6, "unexpected entry count (deleted file must be absent)");
     SELFTEST_CHECK(list.entries != NULL && list.arena != NULL && list.arena_used > 0,
                    "listing buffers must be allocated");
@@ -1568,41 +1568,41 @@ static int run_selftest(void)
     {
         time_t now = time(NULL);
         for (size_t i = 0; i < list.count; i++) {
-            const FunclerEntry *e = &list.entries[i];
-            const char *name = funcler_entry_name(&list, e);
+            const HyklEntry *e = &list.entries[i];
+            const char *name = hykl_entry_name(&list, e);
             SELFTEST_CHECK(name != NULL, "entry name must be resolvable");
             SELFTEST_CHECK(strlen(name) == (size_t)e->name_len, "entry name length mismatch");
             SELFTEST_CHECK(e->mtime_sec >= (int64_t)now - 300 && e->mtime_sec <= (int64_t)now + 300,
                            "mtime is not close to the current time");
-            SELFTEST_CHECK(e->type <= (uint8_t)FUNCLER_ENTRY_OTHER, "unknown entry type");
+            SELFTEST_CHECK(e->type <= (uint8_t)HYKL_ENTRY_OTHER, "unknown entry type");
             SELFTEST_CHECK(e->is_hidden <= 1, "is_hidden must be 0 or 1");
         }
     }
-    SELFTEST_CHECK(funcler_entry_name(&list, NULL) == NULL, "NULL entry must yield NULL name");
+    SELFTEST_CHECK(hykl_entry_name(&list, NULL) == NULL, "NULL entry must yield NULL name");
 
     {
-        const FunclerEntry *e = find_entry(&list, ".hidden");
-        SELFTEST_CHECK(e != NULL && e->type == (uint8_t)FUNCLER_ENTRY_FILE &&
+        const HyklEntry *e = find_entry(&list, ".hidden");
+        SELFTEST_CHECK(e != NULL && e->type == (uint8_t)HYKL_ENTRY_FILE &&
                            e->is_hidden == 1 && e->size == 1,
                        ".hidden fields are wrong");
         e = find_entry(&list, "Alpha.txt");
-        SELFTEST_CHECK(e != NULL && e->type == (uint8_t)FUNCLER_ENTRY_FILE &&
+        SELFTEST_CHECK(e != NULL && e->type == (uint8_t)HYKL_ENTRY_FILE &&
                            e->is_hidden == 0 && e->size == 5,
                        "Alpha.txt fields are wrong");
         e = find_entry(&list, "beta.log");
-        SELFTEST_CHECK(e != NULL && e->type == (uint8_t)FUNCLER_ENTRY_FILE &&
+        SELFTEST_CHECK(e != NULL && e->type == (uint8_t)HYKL_ENTRY_FILE &&
                            e->is_hidden == 0 && e->size == 6,
                        "beta.log fields are wrong");
         e = find_entry(&list, "notes.txt");
-        SELFTEST_CHECK(e != NULL && e->type == (uint8_t)FUNCLER_ENTRY_FILE &&
+        SELFTEST_CHECK(e != NULL && e->type == (uint8_t)HYKL_ENTRY_FILE &&
                            e->is_hidden == 0 && e->size == 5,
                        "notes.txt fields are wrong");
         e = find_entry(&list, "flagged.txt");
-        SELFTEST_CHECK(e != NULL && e->type == (uint8_t)FUNCLER_ENTRY_FILE &&
+        SELFTEST_CHECK(e != NULL && e->type == (uint8_t)HYKL_ENTRY_FILE &&
                            e->is_hidden == 1 && e->size == 7,
                        "UF_HIDDEN file fields are wrong");
         e = find_entry(&list, "subdir");
-        SELFTEST_CHECK(e != NULL && e->type == (uint8_t)FUNCLER_ENTRY_DIR &&
+        SELFTEST_CHECK(e != NULL && e->type == (uint8_t)HYKL_ENTRY_DIR &&
                            e->is_hidden == 0 && e->size == 0,
                        "subdir fields are wrong");
         SELFTEST_CHECK(find_entry(&list, "delete-me.tmp") == NULL, "deleted file must not be listed");
@@ -1610,49 +1610,49 @@ static int run_selftest(void)
 
     /* Error paths. */
     memset(&failed, 0xAB, sizeof(failed));
-    rc = funcler_dir_read("/nonexistent/funcler-selftest", &failed);
+    rc = hykl_dir_read("/nonexistent/hykl-selftest", &failed);
     SELFTEST_CHECK(rc == -ENOENT, "missing directory must return -ENOENT");
     SELFTEST_CHECK(failed.entries == NULL && failed.arena == NULL && failed.count == 0 &&
                        failed.capacity == 0 && failed.arena_used == 0 && failed.arena_cap == 0,
                    "out_list must be zeroed on error");
-    funcler_dir_free(&failed);
+    hykl_dir_free(&failed);
 
     memset(&failed, 0xAB, sizeof(failed));
-    rc = funcler_dir_read(paths[TEST_ALPHA], &failed);
+    rc = hykl_dir_read(paths[TEST_ALPHA], &failed);
     SELFTEST_CHECK(rc == -ENOTDIR, "regular file must return -ENOTDIR");
-    funcler_dir_free(&failed);
+    hykl_dir_free(&failed);
 
     /* Sorting. */
-    funcler_dir_sort(&list, FUNCLER_SORT_NAME, true, true);
+    hykl_dir_sort(&list, HYKL_SORT_NAME, true, true);
     SELFTEST_CHECK(order_equals(&list, kOrderNameAscDirsFirst, 6),
                    "NAME ascending + dirs_first order is wrong");
 
-    funcler_dir_sort(&list, FUNCLER_SORT_NAME, false, true);
+    hykl_dir_sort(&list, HYKL_SORT_NAME, false, true);
     SELFTEST_CHECK(order_equals(&list, kOrderNameDescDirsFirst, 6),
                    "NAME descending + dirs_first order is wrong");
 
-    funcler_dir_sort(&list, FUNCLER_SORT_NAME, true, false);
+    hykl_dir_sort(&list, HYKL_SORT_NAME, true, false);
     SELFTEST_CHECK(order_equals(&list, kOrderNameAsc, 6),
                    "NAME ascending order without dirs_first is wrong");
 
-    funcler_dir_sort(&list, FUNCLER_SORT_SIZE, true, true);
+    hykl_dir_sort(&list, HYKL_SORT_SIZE, true, true);
     SELFTEST_CHECK(order_equals(&list, kOrderSizeAscDirsFirst, 6),
                    "SIZE ascending + dirs_first order is wrong");
 
-    funcler_dir_sort(&list, FUNCLER_SORT_SIZE, false, true);
+    hykl_dir_sort(&list, HYKL_SORT_SIZE, false, true);
     SELFTEST_CHECK(order_equals(&list, kOrderSizeDescDirsFirst, 6),
                    "SIZE descending + dirs_first order is wrong");
 
-    funcler_dir_sort(&list, FUNCLER_SORT_MTIME, true, true);
-    SELFTEST_CHECK(list.count == 6 && list.entries[0].type == (uint8_t)FUNCLER_ENTRY_DIR,
+    hykl_dir_sort(&list, HYKL_SORT_MTIME, true, true);
+    SELFTEST_CHECK(list.count == 6 && list.entries[0].type == (uint8_t)HYKL_ENTRY_DIR,
                    "MTIME ascending + dirs_first must keep the directory first");
     for (size_t i = 2; i < list.count; i++) {
         SELFTEST_CHECK(list.entries[i - 1].mtime_sec <= list.entries[i].mtime_sec,
                        "MTIME ascending order is wrong");
     }
 
-    funcler_dir_sort(&list, FUNCLER_SORT_MTIME, false, true);
-    SELFTEST_CHECK(list.count == 6 && list.entries[0].type == (uint8_t)FUNCLER_ENTRY_DIR,
+    hykl_dir_sort(&list, HYKL_SORT_MTIME, false, true);
+    SELFTEST_CHECK(list.count == 6 && list.entries[0].type == (uint8_t)HYKL_ENTRY_DIR,
                    "MTIME descending + dirs_first must keep the directory first");
     for (size_t i = 2; i < list.count; i++) {
         SELFTEST_CHECK(list.entries[i - 1].mtime_sec >= list.entries[i].mtime_sec,
@@ -1660,7 +1660,7 @@ static int run_selftest(void)
     }
 
     /* Filtering: case-insensitive substring, hidden entries, truncation. */
-    funcler_dir_sort(&list, FUNCLER_SORT_NAME, true, true);
+    hykl_dir_sort(&list, HYKL_SORT_NAME, true, true);
     SELFTEST_CHECK(filter_equals(&list, "TXT", false, indices, TEST_PATH_COUNT,
                                  kFilterTxtVisible, 2),
                    "filter must be case-insensitive and skip hidden entries");
@@ -1688,7 +1688,7 @@ static int run_selftest(void)
                    "filter must respect max_indices");
     SELFTEST_CHECK(filter_equals(&list, "zzz", true, indices, TEST_PATH_COUNT, NULL, 0),
                    "filter must return zero for no matches");
-    SELFTEST_CHECK(funcler_dir_filter(&list, NULL, true, indices, TEST_PATH_COUNT) == 0,
+    SELFTEST_CHECK(hykl_dir_filter(&list, NULL, true, indices, TEST_PATH_COUNT) == 0,
                    "NULL query must yield zero matches");
 
     SELFTEST_CHECK(run_ops_selftest(dir) == 0, "operations selftest failed");
@@ -1698,8 +1698,8 @@ static int run_selftest(void)
     ok = true;
 
 cleanup:
-    funcler_dir_free(&list);
-    funcler_watcher_destroy(watcher);
+    hykl_dir_free(&list);
+    hykl_watcher_destroy(watcher);
     for (size_t i = 0; i < TEST_PATH_COUNT; i++) {
         if (i == (size_t)TEST_SUBDIR) {
             rmdir(paths[i]);

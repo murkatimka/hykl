@@ -5,15 +5,15 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleExecutable</key>
-	<string>Funcler</string>
+	<string>Hykl</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.funcler.app</string>
+	<string>com.hykl.app</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Funcler</string>
+	<string>Hykl</string>
 	<key>CFBundleDisplayName</key>
-	<string>Funcler</string>
+	<string>Hykl</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

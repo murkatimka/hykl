@@ -83,7 +83,7 @@ static NSString *SearchFormatDate(int64_t seconds)
 
 @interface SearchWalkState : NSObject
 @property (nonatomic, strong) NSMutableArray<SearchResultItem *> *pending;
-@property (nonatomic, assign) FunclerOpControl *ctrl;
+@property (nonatomic, assign) HyklOpControl *ctrl;
 @property (nonatomic, assign) BOOL ctrlInitialized;
 @property (nonatomic, assign) uint64_t generation;
 @property (nonatomic, assign) uint64_t lastEmitNs;
@@ -120,7 +120,7 @@ static NSString *SearchFormatDate(int64_t seconds)
 - (void)updateStopButton;
 @end
 
-static void SearchWalkCallback(const FunclerSearchItem *item, void *ctx)
+static void SearchWalkCallback(const HyklSearchItem *item, void *ctx)
 {
     SearchWalkState *state = (__bridge SearchWalkState *)ctx;
     if (item == NULL || item->full_path == NULL || item->name == NULL) {
@@ -477,7 +477,7 @@ static void SearchWalkCallback(const FunclerSearchItem *item, void *ctx)
         SearchWalkState *state = self.walkState;
         self.walkState = nil;
         if (state.ctrlInitialized && state.ctrl != NULL) {
-            funcler_op_control_cancel(state.ctrl);
+            hykl_op_control_cancel(state.ctrl);
         }
     }
     self.searching = NO;
@@ -669,14 +669,14 @@ static void SearchWalkCallback(const FunclerSearchItem *item, void *ctx)
 
 - (void)startWalkWithQuery:(NSString *)queryText generation:(uint64_t)generation
 {
-    FunclerOpControl *ctrl = malloc(sizeof(FunclerOpControl));
+    HyklOpControl *ctrl = malloc(sizeof(HyklOpControl));
     if (ctrl == NULL) {
         self.searching = NO;
         self.statusLabel.stringValue = @"Out of memory";
         [self updateStopButton];
         return;
     }
-    if (funcler_op_control_init(ctrl) != 0) {
+    if (hykl_op_control_init(ctrl) != 0) {
         free(ctrl);
         self.searching = NO;
         self.statusLabel.stringValue = @"Unable to start search";
@@ -696,7 +696,7 @@ static void SearchWalkCallback(const FunclerSearchItem *item, void *ctx)
     BOOL includeHidden = self.includeHiddenButton.state == NSControlStateValueOn;
     __weak SearchController *weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        int rc = funcler_search_walk(root.fileSystemRepresentation,
+        int rc = hykl_search_walk(root.fileSystemRepresentation,
                                      queryCopy.UTF8String,
                                      false,
                                      includeHidden ? true : false,
@@ -708,7 +708,7 @@ static void SearchWalkCallback(const FunclerSearchItem *item, void *ctx)
             if (strong != nil) {
                 [strong drainWalkState:state final:YES error:rc];
             } else if (state.ctrlInitialized && state.ctrl != NULL) {
-                funcler_op_control_destroy(state.ctrl);
+                hykl_op_control_destroy(state.ctrl);
                 state.ctrlInitialized = NO;
                 state.ctrl = NULL;
             }
@@ -730,7 +730,7 @@ static void SearchWalkCallback(const FunclerSearchItem *item, void *ctx)
     }
     if (final) {
         if (state.ctrlInitialized && state.ctrl != NULL) {
-            funcler_op_control_destroy(state.ctrl);
+            hykl_op_control_destroy(state.ctrl);
             state.ctrlInitialized = NO;
             state.ctrl = NULL;
         }

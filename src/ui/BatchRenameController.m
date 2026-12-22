@@ -31,7 +31,7 @@
 @property (nonatomic, copy, nullable) NSString *planError;
 @property (nonatomic, assign) BOOL planValid;
 @property (nonatomic, assign) BOOL applying;
-@property (nonatomic, assign) FunclerOpControl *applyControl;
+@property (nonatomic, assign) HyklOpControl *applyControl;
 @property (nonatomic, assign) BOOL applyControlInitialized;
 @property (nonatomic, strong) dispatch_queue_t applyQueue;
 - (void)buildPanel;
@@ -52,7 +52,7 @@
         _renamedNames = [NSMutableArray array];
         _statuses = [NSMutableArray array];
         _directory = @"";
-        _applyQueue = dispatch_queue_create("com.funcler.batchrename.apply", DISPATCH_QUEUE_SERIAL);
+        _applyQueue = dispatch_queue_create("com.hykl.batchrename.apply", DISPATCH_QUEUE_SERIAL);
         [self buildPanel];
     }
     return self;
@@ -61,7 +61,7 @@
 - (void)dealloc
 {
     if (self.applyControlInitialized && self.applyControl != NULL) {
-        funcler_op_control_cancel(self.applyControl);
+        hykl_op_control_cancel(self.applyControl);
     }
 }
 
@@ -343,7 +343,7 @@
     self.statuses = [NSMutableArray arrayWithCapacity:self.oldNames.count];
     for (NSString *name in self.oldNames) {
         [self.renamedNames addObject:name];
-        [self.statuses addObject:@(FUNCLER_BATCH_STATUS_UNCHANGED)];
+        [self.statuses addObject:@(HYKL_BATCH_STATUS_UNCHANGED)];
     }
     self.planError = nil;
     self.planValid = NO;
@@ -375,7 +375,7 @@
 {
     (void)notification;
     if (self.applying && self.applyControlInitialized && self.applyControl != NULL) {
-        funcler_op_control_cancel(self.applyControl);
+        hykl_op_control_cancel(self.applyControl);
     }
     if ([self.delegate respondsToSelector:@selector(batchRenameControllerDidClose:)]) {
         [self.delegate batchRenameControllerDidClose:self];
@@ -406,14 +406,14 @@
 - (void)updateFieldAppearance
 {
     NSInteger mode = self.modePopup.indexOfSelectedItem;
-    if (mode == FUNCLER_BATCH_MODE_FIND_REPLACE) {
+    if (mode == HYKL_BATCH_MODE_FIND_REPLACE) {
         self.findLabel.stringValue = @"Find:";
         self.findField.placeholderString = @"Text to find";
         self.replaceLabel.stringValue = @"Replace:";
         self.replaceField.placeholderString = @"Replacement";
         self.replaceLabel.hidden = NO;
         self.replaceField.hidden = NO;
-    } else if (mode == FUNCLER_BATCH_MODE_REGEX) {
+    } else if (mode == HYKL_BATCH_MODE_REGEX) {
         self.findLabel.stringValue = @"Pattern:";
         self.findField.placeholderString = @"POSIX ERE pattern";
         self.replaceLabel.stringValue = @"Replace:";
@@ -440,16 +440,16 @@
     self.applyButton.enabled = editing && self.planValid;
 }
 
-- (NSString *)statusTextForStatus:(FunclerBatchRenameStatus)status
+- (NSString *)statusTextForStatus:(HyklBatchRenameStatus)status
 {
     switch (status) {
-        case FUNCLER_BATCH_STATUS_OK:
+        case HYKL_BATCH_STATUS_OK:
             return @"OK";
-        case FUNCLER_BATCH_STATUS_UNCHANGED:
+        case HYKL_BATCH_STATUS_UNCHANGED:
             return @"Unchanged";
-        case FUNCLER_BATCH_STATUS_INVALID:
+        case HYKL_BATCH_STATUS_INVALID:
             return @"Invalid";
-        case FUNCLER_BATCH_STATUS_COLLISION:
+        case HYKL_BATCH_STATUS_COLLISION:
             return @"Collision";
     }
     return @"Unknown";
@@ -463,7 +463,7 @@
     [self.statuses removeAllObjects];
     for (NSString *name in self.oldNames) {
         [self.renamedNames addObject:name];
-        [self.statuses addObject:@(FUNCLER_BATCH_STATUS_UNCHANGED)];
+        [self.statuses addObject:@(HYKL_BATCH_STATUS_UNCHANGED)];
     }
     self.planValid = NO;
     if (count == 0 || self.directory.length == 0) {
@@ -473,16 +473,16 @@
         return;
     }
 
-    FunclerBatchRenameOptions options;
+    HyklBatchRenameOptions options;
     memset(&options, 0, sizeof(options));
     NSInteger mode = self.modePopup.indexOfSelectedItem;
-    options.mode = mode == 1 ? FUNCLER_BATCH_MODE_REGEX
-                             : (mode == 2 ? FUNCLER_BATCH_MODE_TEMPLATE
-                                          : FUNCLER_BATCH_MODE_FIND_REPLACE);
+    options.mode = mode == 1 ? HYKL_BATCH_MODE_REGEX
+                             : (mode == 2 ? HYKL_BATCH_MODE_TEMPLATE
+                                          : HYKL_BATCH_MODE_FIND_REPLACE);
     NSInteger caseIndex = self.casePopup.indexOfSelectedItem;
-    options.case_mode = caseIndex == 1 ? FUNCLER_CASE_LOWER
-                                       : (caseIndex == 2 ? FUNCLER_CASE_UPPER
-                                                         : FUNCLER_CASE_KEEP);
+    options.case_mode = caseIndex == 1 ? HYKL_CASE_LOWER
+                                       : (caseIndex == 2 ? HYKL_CASE_UPPER
+                                                         : HYKL_CASE_KEEP);
     options.start_index = self.startField.integerValue > 0
         ? (unsigned int)self.startField.integerValue
         : 1u;
@@ -491,7 +491,7 @@
 
     NSString *primary = self.findField.stringValue ?: @"";
     NSString *replacement = self.replaceField.stringValue ?: @"";
-    if (options.mode == FUNCLER_BATCH_MODE_TEMPLATE) {
+    if (options.mode == HYKL_BATCH_MODE_TEMPLATE) {
         options.template_str = primary.UTF8String;
     } else {
         options.find = primary.UTF8String;
@@ -500,7 +500,7 @@
 
     const char **oldC = calloc(count, sizeof(char *));
     char **newC = calloc(count, sizeof(char *));
-    FunclerBatchRenameStatus *statusC = calloc(count, sizeof(FunclerBatchRenameStatus));
+    HyklBatchRenameStatus *statusC = calloc(count, sizeof(HyklBatchRenameStatus));
     if (oldC == NULL || newC == NULL || statusC == NULL) {
         free(oldC);
         free(newC);
@@ -514,7 +514,7 @@
     for (NSUInteger i = 0; i < count; i++) {
         oldC[i] = self.oldNames[i].UTF8String;
     }
-    int rc = funcler_batch_rename_plan(self.directory.fileSystemRepresentation,
+    int rc = hykl_batch_rename_plan(self.directory.fileSystemRepresentation,
                                        oldC, count, &options, newC, statusC);
     NSUInteger okCount = 0;
     NSUInteger invalidCount = 0;
@@ -524,20 +524,20 @@
             NSString *converted = [NSString stringWithUTF8String:newC[i]];
             self.renamedNames[i] = converted != nil ? converted : self.oldNames[i];
             self.statuses[i] = @(statusC[i]);
-            if (statusC[i] == FUNCLER_BATCH_STATUS_OK) {
+            if (statusC[i] == HYKL_BATCH_STATUS_OK) {
                 okCount++;
-            } else if (statusC[i] == FUNCLER_BATCH_STATUS_INVALID) {
+            } else if (statusC[i] == HYKL_BATCH_STATUS_INVALID) {
                 invalidCount++;
-            } else if (statusC[i] == FUNCLER_BATCH_STATUS_COLLISION) {
+            } else if (statusC[i] == HYKL_BATCH_STATUS_COLLISION) {
                 collisionCount++;
             }
         } else {
-            self.statuses[i] = @(FUNCLER_BATCH_STATUS_INVALID);
+            self.statuses[i] = @(HYKL_BATCH_STATUS_INVALID);
             invalidCount++;
         }
     }
     if (rc == 0) {
-        funcler_batch_rename_plan_free(newC, count);
+        hykl_batch_rename_plan_free(newC, count);
     }
     free(oldC);
     free(newC);
@@ -575,12 +575,12 @@
     if (self.applying || !self.planValid) {
         return;
     }
-    FunclerOpControl *ctrl = malloc(sizeof(FunclerOpControl));
+    HyklOpControl *ctrl = malloc(sizeof(HyklOpControl));
     if (ctrl == NULL) {
         [self showErrorAlertWithMessage:@"Out of memory"];
         return;
     }
-    if (funcler_op_control_init(ctrl) != 0) {
+    if (hykl_op_control_init(ctrl) != 0) {
         free(ctrl);
         [self showErrorAlertWithMessage:@"Unable to start rename"];
         return;
@@ -605,7 +605,7 @@
                 oldC[i] = oldNames[i].UTF8String;
                 newC[i] = renamedNames[i].UTF8String;
             }
-            rc = funcler_batch_rename_apply(directory.fileSystemRepresentation,
+            rc = hykl_batch_rename_apply(directory.fileSystemRepresentation,
                                             oldC, newC, count, ctrl, NULL, NULL);
         }
         free(oldC);
@@ -614,7 +614,7 @@
             BatchRenameController *strong = weakSelf;
             if (strong == nil) {
                 if (ctrl != NULL) {
-                    funcler_op_control_destroy(ctrl);
+                    hykl_op_control_destroy(ctrl);
                     free(ctrl);
                 }
                 return;
@@ -627,7 +627,7 @@
 - (void)finishApplyWithResult:(int)rc
 {
     if (self.applyControlInitialized && self.applyControl != NULL) {
-        funcler_op_control_destroy(self.applyControl);
+        hykl_op_control_destroy(self.applyControl);
         free(self.applyControl);
     }
     self.applyControl = NULL;
@@ -636,8 +636,8 @@
     [self updateControlsEnabled];
 
     if (rc == 0) {
-        NSDictionary *userInfo = @{ FunclerAffectedDirectoriesKey: @[self.directory] };
-        [[NSNotificationCenter defaultCenter] postNotificationName:FunclerFileOperationsDidFinishNotification
+        NSDictionary *userInfo = @{ HyklAffectedDirectoriesKey: @[self.directory] };
+        [[NSNotificationCenter defaultCenter] postNotificationName:HyklFileOperationsDidFinishNotification
                                                             object:nil
                                                           userInfo:userInfo];
         self.statusLabel.stringValue = @"Renamed";
@@ -699,7 +699,7 @@
             [field.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor],
         ]];
     }
-    FunclerBatchRenameStatus status = (FunclerBatchRenameStatus)self.statuses[(NSUInteger)row].integerValue;
+    HyklBatchRenameStatus status = (HyklBatchRenameStatus)self.statuses[(NSUInteger)row].integerValue;
     NSString *oldName = self.oldNames[(NSUInteger)row];
     NSString *newName = self.renamedNames[(NSUInteger)row];
     if ([identifier isEqualToString:@"old"]) {
@@ -707,17 +707,17 @@
         cell.textField.textColor = [NSColor labelColor];
     } else if ([identifier isEqualToString:@"new"]) {
         cell.textField.stringValue = newName;
-        cell.textField.textColor = (status == FUNCLER_BATCH_STATUS_INVALID
-                                    || status == FUNCLER_BATCH_STATUS_COLLISION)
+        cell.textField.textColor = (status == HYKL_BATCH_STATUS_INVALID
+                                    || status == HYKL_BATCH_STATUS_COLLISION)
             ? [NSColor systemRedColor]
-            : (status == FUNCLER_BATCH_STATUS_OK ? [NSColor systemGreenColor]
+            : (status == HYKL_BATCH_STATUS_OK ? [NSColor systemGreenColor]
                                                  : [NSColor secondaryLabelColor]);
     } else if ([identifier isEqualToString:@"status"]) {
         cell.textField.stringValue = [self statusTextForStatus:status];
-        cell.textField.textColor = (status == FUNCLER_BATCH_STATUS_INVALID
-                                    || status == FUNCLER_BATCH_STATUS_COLLISION)
+        cell.textField.textColor = (status == HYKL_BATCH_STATUS_INVALID
+                                    || status == HYKL_BATCH_STATUS_COLLISION)
             ? [NSColor systemRedColor]
-            : (status == FUNCLER_BATCH_STATUS_OK ? [NSColor systemGreenColor]
+            : (status == HYKL_BATCH_STATUS_OK ? [NSColor systemGreenColor]
                                                  : [NSColor secondaryLabelColor]);
     }
     return cell;

@@ -2,9 +2,9 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-extern NSNotificationName const FunclerFileOperationsDidFinishNotification;
-extern NSString * const FunclerAffectedDirectoriesKey;
-extern NSNotificationName const FunclerClipboardStateDidChangeNotification;
+extern NSNotificationName const HyklFileOperationsDidFinishNotification;
+extern NSString * const HyklAffectedDirectoriesKey;
+extern NSNotificationName const HyklClipboardStateDidChangeNotification;
 
 /* Serialized file-operation queue (copy, move, trash, delete, mkdir, rename),
    floating progress panel, conflict/error alerts and the internal clipboard. */

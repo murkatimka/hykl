@@ -46,7 +46,7 @@ static bool suffix_equal_ci(const char *path, const char *suffix)
     return true;
 }
 
-bool funcler_archive_is_supported(const char *path)
+bool hykl_archive_is_supported(const char *path)
 {
     if (path == NULL) {
         return false;
@@ -62,7 +62,7 @@ bool funcler_archive_is_supported(const char *path)
     return false;
 }
 
-static int archive_entries_reserve(FunclerArchiveIndex *index, size_t needed)
+static int archive_entries_reserve(HyklArchiveIndex *index, size_t needed)
 {
     if (needed <= index->capacity) {
         return 0;
@@ -78,7 +78,7 @@ static int archive_entries_reserve(FunclerArchiveIndex *index, size_t needed)
     if (capacity > SIZE_MAX / sizeof(*index->entries)) {
         return -ENOMEM;
     }
-    FunclerArchiveEntry *grown = realloc(index->entries, capacity * sizeof(*index->entries));
+    HyklArchiveEntry *grown = realloc(index->entries, capacity * sizeof(*index->entries));
     if (grown == NULL) {
         return -ENOMEM;
     }
@@ -87,7 +87,7 @@ static int archive_entries_reserve(FunclerArchiveIndex *index, size_t needed)
     return 0;
 }
 
-static int archive_arena_append(FunclerArchiveIndex *index, const char *path, size_t length,
+static int archive_arena_append(HyklArchiveIndex *index, const char *path, size_t length,
                                 uint32_t *offset_out)
 {
     if (index->arena_used > UINT32_MAX || length > UINT32_MAX
@@ -118,7 +118,7 @@ static int archive_arena_append(FunclerArchiveIndex *index, const char *path, si
     return 0;
 }
 
-static int index_add(FunclerArchiveIndex *index, const char *path, size_t length,
+static int index_add(HyklArchiveIndex *index, const char *path, size_t length,
                      uint8_t type, uint64_t size, int64_t mtime)
 {
     if (length == 0 || length > UINT32_MAX) {
@@ -137,7 +137,7 @@ static int index_add(FunclerArchiveIndex *index, const char *path, size_t length
     while (base > path && base[-1] != '/') {
         base--;
     }
-    FunclerArchiveEntry entry;
+    HyklArchiveEntry entry;
     entry.path_offset = offset;
     entry.path_len = (uint32_t)length;
     entry.type = type;
@@ -148,8 +148,8 @@ static int index_add(FunclerArchiveIndex *index, const char *path, size_t length
     return 0;
 }
 
-const char *funcler_archive_entry_path(const FunclerArchiveIndex *index,
-                                       const FunclerArchiveEntry *entry)
+const char *hykl_archive_entry_path(const HyklArchiveIndex *index,
+                                       const HyklArchiveEntry *entry)
 {
     if (index == NULL || entry == NULL || index->arena == NULL
         || entry->path_offset >= index->arena_used
@@ -159,7 +159,7 @@ const char *funcler_archive_entry_path(const FunclerArchiveIndex *index,
     return index->arena + entry->path_offset;
 }
 
-void funcler_archive_index_free(FunclerArchiveIndex *index)
+void hykl_archive_index_free(HyklArchiveIndex *index)
 {
     if (index == NULL) {
         return;
@@ -169,7 +169,7 @@ void funcler_archive_index_free(FunclerArchiveIndex *index)
     memset(index, 0, sizeof(*index));
 }
 
-static int control_wait(FunclerOpControl *control)
+static int control_wait(HyklOpControl *control)
 {
     if (control == NULL) {
         return 0;
@@ -358,7 +358,7 @@ static int64_t parse_listing_time(const char *month, const char *day_text, const
     return result == (time_t)-1 ? 0 : (int64_t)result;
 }
 
-static int parse_listing_line(FunclerArchiveIndex *index, char *line)
+static int parse_listing_line(HyklArchiveIndex *index, char *line)
 {
     char *tokens[8];
     char *cursor = line;
@@ -387,12 +387,12 @@ static int parse_listing_line(FunclerArchiveIndex *index, char *line)
         return 0;
     }
 
-    uint8_t type = FUNCLER_ENTRY_FILE;
+    uint8_t type = HYKL_ENTRY_FILE;
     bool is_directory = tokens[0][0] == 'd';
     if (is_directory) {
-        type = FUNCLER_ENTRY_DIR;
+        type = HYKL_ENTRY_DIR;
     } else if (tokens[0][0] == 'l') {
-        type = FUNCLER_ENTRY_SYMLINK;
+        type = HYKL_ENTRY_SYMLINK;
         char *arrow = NULL;
         for (char *candidate = name; (candidate = strstr(candidate, " -> ")) != NULL; candidate++) {
             arrow = candidate;
@@ -407,7 +407,7 @@ static int parse_listing_line(FunclerArchiveIndex *index, char *line)
     }
 
     uint64_t size = 0;
-    if (type != FUNCLER_ENTRY_DIR && !parse_u64(tokens[4], &size)) {
+    if (type != HYKL_ENTRY_DIR && !parse_u64(tokens[4], &size)) {
         size = 0;
     }
     int64_t mtime = parse_listing_time(tokens[5], tokens[6], tokens[7]);
@@ -436,7 +436,7 @@ static int make_absolute_path(const char *path, char **out)
 }
 
 typedef struct {
-    FunclerOpControl *control;
+    HyklOpControl *control;
     pid_t pid;
     atomic_bool finished;
     atomic_bool cancelled;
@@ -445,7 +445,7 @@ typedef struct {
 static void *archive_child_cancel_watch(void *opaque)
 {
     ArchiveChildWatch *watch = opaque;
-    FunclerOpControl *control = watch->control;
+    HyklOpControl *control = watch->control;
     if (pthread_mutex_lock(&control->mutex) != 0) {
         return NULL;
     }
@@ -475,8 +475,8 @@ static void archive_child_watch_finish(ArchiveChildWatch *watch, pthread_t threa
     (void)pthread_join(thread, NULL);
 }
 
-static int spawn_with_pipe(char *const argv[], FunclerOpControl *control,
-                           FunclerArchiveIndex *index, const char *member,
+static int spawn_with_pipe(char *const argv[], HyklOpControl *control,
+                           HyklArchiveIndex *index, const char *member,
                            const char *destination, char *out_path, size_t out_cap)
 {
     int pipe_fds[2];
@@ -639,8 +639,8 @@ static int spawn_with_pipe(char *const argv[], FunclerOpControl *control,
     return result;
 }
 
-int funcler_archive_index_read(const char *archive_path, FunclerOpControl *ctrl,
-                               FunclerArchiveIndex *out_index)
+int hykl_archive_index_read(const char *archive_path, HyklOpControl *ctrl,
+                               HyklArchiveIndex *out_index)
 {
     if (out_index == NULL) {
         return -EINVAL;
@@ -655,12 +655,12 @@ int funcler_archive_index_read(const char *archive_path, FunclerOpControl *ctrl,
     rc = spawn_with_pipe(argv, ctrl, out_index, NULL, NULL, NULL, 0);
     free(absolute);
     if (rc != 0) {
-        funcler_archive_index_free(out_index);
+        hykl_archive_index_free(out_index);
     }
     return rc;
 }
 
-static int dir_entries_reserve(FunclerDirList *list, size_t needed)
+static int dir_entries_reserve(HyklDirList *list, size_t needed)
 {
     if (needed <= list->capacity) {
         return 0;
@@ -676,7 +676,7 @@ static int dir_entries_reserve(FunclerDirList *list, size_t needed)
     if (capacity > SIZE_MAX / sizeof(*list->entries)) {
         return -ENOMEM;
     }
-    FunclerEntry *grown = realloc(list->entries, capacity * sizeof(*list->entries));
+    HyklEntry *grown = realloc(list->entries, capacity * sizeof(*list->entries));
     if (grown == NULL) {
         return -ENOMEM;
     }
@@ -685,7 +685,7 @@ static int dir_entries_reserve(FunclerDirList *list, size_t needed)
     return 0;
 }
 
-static int dir_arena_append(FunclerDirList *list, const char *name, size_t length,
+static int dir_arena_append(HyklDirList *list, const char *name, size_t length,
                             uint32_t *offset_out)
 {
     if (length > UINT16_MAX || list->arena_used > UINT32_MAX
@@ -716,10 +716,10 @@ static int dir_arena_append(FunclerDirList *list, const char *name, size_t lengt
     return 0;
 }
 
-static ssize_t dir_find_name(const FunclerDirList *list, const char *name, size_t length)
+static ssize_t dir_find_name(const HyklDirList *list, const char *name, size_t length)
 {
     for (size_t i = 0; i < list->count; i++) {
-        const FunclerEntry *entry = &list->entries[i];
+        const HyklEntry *entry = &list->entries[i];
         if ((size_t)entry->name_len == length
             && memcmp(list->arena + entry->name_offset, name, length) == 0) {
             return (ssize_t)i;
@@ -728,13 +728,13 @@ static ssize_t dir_find_name(const FunclerDirList *list, const char *name, size_
     return -1;
 }
 
-static int dir_add(FunclerDirList *list, const char *name, size_t length, uint8_t type,
+static int dir_add(HyklDirList *list, const char *name, size_t length, uint8_t type,
                    uint64_t size, int64_t mtime, bool replace)
 {
     ssize_t found = dir_find_name(list, name, length);
     if (found >= 0) {
         if (replace) {
-            FunclerEntry *entry = &list->entries[(size_t)found];
+            HyklEntry *entry = &list->entries[(size_t)found];
             entry->type = type;
             entry->size = size;
             entry->mtime_sec = mtime;
@@ -750,12 +750,12 @@ static int dir_add(FunclerDirList *list, const char *name, size_t length, uint8_
     if (rc != 0) {
         return rc;
     }
-    FunclerEntry entry;
+    HyklEntry entry;
     entry.name_offset = offset;
     entry.name_len = (uint16_t)length;
     entry.type = type;
     entry.is_hidden = (uint8_t)(name[0] == '.' ? 1u : 0u);
-    entry.size = type == FUNCLER_ENTRY_FILE ? size : 0;
+    entry.size = type == HYKL_ENTRY_FILE ? size : 0;
     entry.mtime_sec = mtime;
     list->entries[list->count++] = entry;
     return 0;
@@ -783,8 +783,8 @@ static bool path_has_prefix(const char *path, size_t path_len, const char *prefi
         && path[prefix_len] == '/';
 }
 
-int funcler_archive_list_dir(const FunclerArchiveIndex *index, const char *inner_dir,
-                             FunclerDirList *out_list)
+int hykl_archive_list_dir(const HyklArchiveIndex *index, const char *inner_dir,
+                             HyklDirList *out_list)
 {
     if (out_list == NULL) {
         return -EINVAL;
@@ -795,10 +795,10 @@ int funcler_archive_list_dir(const FunclerArchiveIndex *index, const char *inner
     }
     size_t prefix_len = strlen(inner_dir);
     for (size_t i = 0; i < index->count; i++) {
-        const FunclerArchiveEntry *archive_entry = &index->entries[i];
-        const char *path = funcler_archive_entry_path(index, archive_entry);
+        const HyklArchiveEntry *archive_entry = &index->entries[i];
+        const char *path = hykl_archive_entry_path(index, archive_entry);
         if (path == NULL) {
-            funcler_dir_free(out_list);
+            hykl_dir_free(out_list);
             return -EIO;
         }
         size_t path_len = archive_entry->path_len;
@@ -819,14 +819,14 @@ int funcler_archive_list_dir(const FunclerArchiveIndex *index, const char *inner
         }
         const char *slash = memchr(remainder, '/', remainder_len);
         size_t child_len = slash != NULL ? (size_t)(slash - remainder) : remainder_len;
-        bool synthetic_dir = slash != NULL || archive_entry->type == FUNCLER_ENTRY_DIR;
-        uint8_t type = synthetic_dir ? FUNCLER_ENTRY_DIR : archive_entry->type;
+        bool synthetic_dir = slash != NULL || archive_entry->type == HYKL_ENTRY_DIR;
+        uint8_t type = synthetic_dir ? HYKL_ENTRY_DIR : archive_entry->type;
         int rc = dir_add(out_list, remainder, child_len, type,
                          synthetic_dir ? 0 : archive_entry->size,
                          synthetic_dir ? 0 : archive_entry->mtime_sec,
                          !synthetic_dir || slash == NULL);
         if (rc != 0) {
-            funcler_dir_free(out_list);
+            hykl_dir_free(out_list);
             return rc;
         }
     }
@@ -884,8 +884,8 @@ static int check_extract_destination(const char *destination, const char *member
     return result;
 }
 
-int funcler_archive_extract_member(const char *archive_path, const char *member_path,
-                                   const char *dst_dir, FunclerOpControl *ctrl,
+int hykl_archive_extract_member(const char *archive_path, const char *member_path,
+                                   const char *dst_dir, HyklOpControl *ctrl,
                                    char *out_extracted_path, size_t out_cap)
 {
     if (out_extracted_path != NULL && out_cap > 0) {

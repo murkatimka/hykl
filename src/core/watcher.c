@@ -8,12 +8,12 @@
 #include <time.h>
 #include <unistd.h>
 
-struct FunclerWatcher {
+struct HyklWatcher {
     int kq;
     int dir_fd;
 };
 
-FunclerWatcher *funcler_watcher_create(const char *path)
+HyklWatcher *hykl_watcher_create(const char *path)
 {
     if (path == NULL) {
         errno = EINVAL;
@@ -45,7 +45,7 @@ FunclerWatcher *funcler_watcher_create(const char *path)
         return NULL;
     }
 
-    FunclerWatcher *watcher = malloc(sizeof(*watcher));
+    HyklWatcher *watcher = malloc(sizeof(*watcher));
     if (watcher == NULL) {
         int saved_errno = errno;
         close(kq);
@@ -59,7 +59,7 @@ FunclerWatcher *funcler_watcher_create(const char *path)
     return watcher;
 }
 
-int funcler_watcher_wait(FunclerWatcher *w, int timeout_ms)
+int hykl_watcher_wait(HyklWatcher *w, int timeout_ms)
 {
     if (w == NULL || w->kq < 0) {
         errno = EINVAL;
@@ -87,7 +87,7 @@ int funcler_watcher_wait(FunclerWatcher *w, int timeout_ms)
     }
 }
 
-void funcler_watcher_destroy(FunclerWatcher *w)
+void hykl_watcher_destroy(HyklWatcher *w)
 {
     if (w == NULL) {
         return;

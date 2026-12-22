@@ -10,18 +10,18 @@
 #import "archive.h"
 #import "ops.h"
 
-NSNotificationName const FunclerFileOperationsDidFinishNotification = @"FunclerFileOperationsDidFinishNotification";
-NSString * const FunclerAffectedDirectoriesKey = @"directories";
-NSNotificationName const FunclerClipboardStateDidChangeNotification = @"FunclerClipboardStateDidChangeNotification";
+NSNotificationName const HyklFileOperationsDidFinishNotification = @"HyklFileOperationsDidFinishNotification";
+NSString * const HyklAffectedDirectoriesKey = @"directories";
+NSNotificationName const HyklClipboardStateDidChangeNotification = @"HyklClipboardStateDidChangeNotification";
 
 typedef struct {
     __unsafe_unretained FileOpsController *controller;
-    FunclerOpControl *control;
+    HyklOpControl *control;
 } FileOpCallbackContext;
 
 @class FileOpOutcome;
 
-typedef int (^FileOpBody)(FunclerOpControl *control,
+typedef int (^FileOpBody)(HyklOpControl *control,
                           FileOpCallbackContext *callbackContext,
                           NSMutableSet<NSString *> *affectedDirectories,
                           FileOpOutcome *outcome);
@@ -50,7 +50,7 @@ typedef int (^FileOpBody)(FunclerOpControl *control,
 @property (nonatomic, strong, nullable) NSButton *cancelButton;
 
 /* Valid only while a job is running; always read/written on the main thread. */
-@property (nonatomic, assign) FunclerOpControl *activeControl;
+@property (nonatomic, assign) HyklOpControl *activeControl;
 @property (nonatomic, assign) BOOL operationPaused;
 @property (nonatomic, copy) NSString *currentOperationTitle;
 
@@ -66,7 +66,7 @@ typedef int (^FileOpBody)(FunclerOpControl *control,
         clearCutOnSuccess:(BOOL)clearCutOnSuccess;
 - (void)beginJobWithTitle:(NSString *)title
                 firstPath:(NSString *)firstPath
-                  control:(FunclerOpControl *)control;
+                  control:(HyklOpControl *)control;
 - (void)finishJobWithReturnCode:(int)rc
                       errorPath:(nullable NSString *)errorPath
                    errorMessage:(nullable NSString *)errorMessage
@@ -82,10 +82,10 @@ typedef int (^FileOpBody)(FunclerOpControl *control,
 - (void)presentErrorAlertWithTitle:(NSString *)title message:(NSString *)message;
 - (NSString *)errorMessageForCode:(int)code path:(nullable NSString *)path;
 - (NSString *)trashErrorMessageForError:(nullable NSError *)error path:(NSString *)path;
-- (FunclerConflictAction)promptForConflictFromSource:(NSString *)srcPath
+- (HyklConflictAction)promptForConflictFromSource:(NSString *)srcPath
                                          destination:(NSString *)dstPath
                                          isDirectory:(BOOL)isDirectory
-                                             control:(FunclerOpControl *)control;
+                                             control:(HyklOpControl *)control;
 - (void)clearCutState;
 - (void)clearPasteboardAfterCut;
 @end
@@ -136,7 +136,7 @@ static NSString *FormatByteCount(uint64_t bytes)
 /* Mirrors the pause/cancel condition used by the C core; needed for operations
    (Trash) that execute through NSFileManager instead of ops.c. Returns true when
    cancellation was requested. */
-static bool WaitWhilePausedOrCancelled(FunclerOpControl *control)
+static bool WaitWhilePausedOrCancelled(HyklOpControl *control)
 {
     if (control == NULL) {
         return false;
@@ -160,7 +160,7 @@ static NSTextField *MakePanelLabel(NSRect frame, CGFloat fontSize, BOOL bold)
     return label;
 }
 
-static void FileOpProgressCallback(const FunclerOpProgress *progress, void *ctx)
+static void FileOpProgressCallback(const HyklOpProgress *progress, void *ctx)
 {
     FileOpCallbackContext *cb = (FileOpCallbackContext *)ctx;
     FileOpsController *controller = cb->controller;
@@ -184,15 +184,15 @@ static void FileOpProgressCallback(const FunclerOpProgress *progress, void *ctx)
     });
 }
 
-static FunclerConflictAction FileOpConflictCallback(const char *src, const char *dst,
+static HyklConflictAction FileOpConflictCallback(const char *src, const char *dst,
                                                      bool is_dir, void *ctx)
 {
     FileOpCallbackContext *cb = (FileOpCallbackContext *)ctx;
     FileOpsController *controller = cb->controller;
     NSString *srcPath = src != NULL ? ([NSString stringWithUTF8String:src] ?: @"") : @"";
     NSString *dstPath = dst != NULL ? ([NSString stringWithUTF8String:dst] ?: @"") : @"";
-    FunclerOpControl *control = cb->control;
-    __block FunclerConflictAction action = FUNCLER_CONFLICT_CANCEL_ALL;
+    HyklOpControl *control = cb->control;
+    __block HyklConflictAction action = HYKL_CONFLICT_CANCEL_ALL;
     dispatch_sync(dispatch_get_main_queue(), ^{
         action = [controller promptForConflictFromSource:srcPath
                                              destination:dstPath
@@ -218,7 +218,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
 {
     self = [super init];
     if (self != nil) {
-        _opsQueue = dispatch_queue_create("com.funcler.ops", DISPATCH_QUEUE_SERIAL);
+        _opsQueue = dispatch_queue_create("com.hykl.ops", DISPATCH_QUEUE_SERIAL);
         _queuedJobs = 0;
         _pasteboardChangeCount = -1;
         _cutPaths = @[];
@@ -245,7 +245,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
     [self enqueueOperationWithTitle:@"Extract from Archive"
                           firstPath:archive
                   clearCutOnSuccess:NO
-                               body:^int(FunclerOpControl *control,
+                               body:^int(HyklOpControl *control,
                                          FileOpCallbackContext *callbackContext,
                                          NSMutableSet<NSString *> *affectedDirectories,
                                          FileOpOutcome *outcome) {
@@ -273,7 +273,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
                 outcome.errorPath = target;
                 return -errno;
             }
-            int rc = funcler_archive_extract_member(archive.fileSystemRepresentation,
+            int rc = hykl_archive_extract_member(archive.fileSystemRepresentation,
                                                      member.fileSystemRepresentation,
                                                      destination.fileSystemRepresentation,
                                                      control, NULL, 0);
@@ -319,7 +319,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
     [self enqueueOperationWithTitle:@"Copy"
                           firstPath:sources.firstObject
                   clearCutOnSuccess:clearCutOnSuccess
-                               body:^int(FunclerOpControl *control,
+                               body:^int(HyklOpControl *control,
                                          FileOpCallbackContext *callbackContext,
                                          NSMutableSet<NSString *> *affectedDirectories,
                                          FileOpOutcome *outcome) {
@@ -330,7 +330,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
         AddAffectedDirectory(affectedDirectories, destination);
         for (NSString *source in sources) {
             AddAffectedDirectory(affectedDirectories, [source stringByDeletingLastPathComponent]);
-            int rc = funcler_op_copy_path(source.fileSystemRepresentation,
+            int rc = hykl_op_copy_path(source.fileSystemRepresentation,
                                           destination.fileSystemRepresentation,
                                           control,
                                           FileOpProgressCallback,
@@ -358,7 +358,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
     [self enqueueOperationWithTitle:@"Move"
                           firstPath:sources.firstObject
                   clearCutOnSuccess:clearCutOnSuccess
-                               body:^int(FunclerOpControl *control,
+                               body:^int(HyklOpControl *control,
                                          FileOpCallbackContext *callbackContext,
                                          NSMutableSet<NSString *> *affectedDirectories,
                                          FileOpOutcome *outcome) {
@@ -369,7 +369,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
         AddAffectedDirectory(affectedDirectories, destination);
         for (NSString *source in sources) {
             AddAffectedDirectory(affectedDirectories, [source stringByDeletingLastPathComponent]);
-            int rc = funcler_op_move_path(source.fileSystemRepresentation,
+            int rc = hykl_op_move_path(source.fileSystemRepresentation,
                                           destination.fileSystemRepresentation,
                                           control,
                                           FileOpProgressCallback,
@@ -394,7 +394,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
     [self enqueueOperationWithTitle:@"Move to Trash"
                           firstPath:sources.firstObject
                   clearCutOnSuccess:NO
-                               body:^int(FunclerOpControl *control,
+                               body:^int(HyklOpControl *control,
                                          FileOpCallbackContext *callbackContext,
                                          NSMutableSet<NSString *> *affectedDirectories,
                                          FileOpOutcome *outcome) {
@@ -457,7 +457,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
     [self enqueueOperationWithTitle:@"Delete Permanently"
                           firstPath:sources.firstObject
                   clearCutOnSuccess:NO
-                               body:^int(FunclerOpControl *control,
+                               body:^int(HyklOpControl *control,
                                          FileOpCallbackContext *callbackContext,
                                          NSMutableSet<NSString *> *affectedDirectories,
                                          FileOpOutcome *outcome) {
@@ -467,7 +467,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
         }
         for (NSString *source in sources) {
             AddAffectedDirectory(affectedDirectories, [source stringByDeletingLastPathComponent]);
-            int rc = funcler_op_delete_recursive(source.fileSystemRepresentation,
+            int rc = hykl_op_delete_recursive(source.fileSystemRepresentation,
                                                  control,
                                                  FileOpProgressCallback,
                                                  callbackContext);
@@ -489,7 +489,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
     __weak FileOpsController *weakSelf = self;
     dispatch_async(self.opsQueue, ^{
         @autoreleasepool {
-            int rc = funcler_op_mkdir(normalized.fileSystemRepresentation);
+            int rc = hykl_op_mkdir(normalized.fileSystemRepresentation);
             dispatch_async(dispatch_get_main_queue(), ^{
                 FileOpsController *strongSelf = weakSelf;
                 if (strongSelf == nil) {
@@ -502,9 +502,9 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
                 }
                 NSArray<NSString *> *directories = @[[normalized stringByDeletingLastPathComponent]];
                 [[NSNotificationCenter defaultCenter]
-                    postNotificationName:FunclerFileOperationsDidFinishNotification
+                    postNotificationName:HyklFileOperationsDidFinishNotification
                                   object:strongSelf
-                                userInfo:@{ FunclerAffectedDirectoriesKey : directories }];
+                                userInfo:@{ HyklAffectedDirectoriesKey : directories }];
             });
         }
     });
@@ -520,7 +520,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
     __weak FileOpsController *weakSelf = self;
     dispatch_async(self.opsQueue, ^{
         @autoreleasepool {
-            int rc = funcler_op_rename(source.fileSystemRepresentation, destination.fileSystemRepresentation);
+            int rc = hykl_op_rename(source.fileSystemRepresentation, destination.fileSystemRepresentation);
             dispatch_async(dispatch_get_main_queue(), ^{
                 FileOpsController *strongSelf = weakSelf;
                 if (strongSelf == nil) {
@@ -535,9 +535,9 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
                 AddAffectedDirectory(directories, [source stringByDeletingLastPathComponent]);
                 AddAffectedDirectory(directories, [destination stringByDeletingLastPathComponent]);
                 [[NSNotificationCenter defaultCenter]
-                    postNotificationName:FunclerFileOperationsDidFinishNotification
+                    postNotificationName:HyklFileOperationsDidFinishNotification
                                   object:strongSelf
-                                userInfo:@{ FunclerAffectedDirectoriesKey : [directories allObjects] }];
+                                userInfo:@{ HyklAffectedDirectoriesKey : [directories allObjects] }];
             });
         }
     });
@@ -559,8 +559,8 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
             if (strongSelf == nil) {
                 return;
             }
-            FunclerOpControl control;
-            int initRc = funcler_op_control_init(&control);
+            HyklOpControl control;
+            int initRc = hykl_op_control_init(&control);
             if (initRc != 0) {
                 dispatch_sync(dispatch_get_main_queue(), ^{
                     [strongSelf finishJobWithReturnCode:initRc
@@ -571,7 +571,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
                 });
                 return;
             }
-            FunclerOpControl *controlPointer = &control;
+            HyklOpControl *controlPointer = &control;
             FileOpCallbackContext callbackContext = { strongSelf, controlPointer };
             dispatch_sync(dispatch_get_main_queue(), ^{
                 [strongSelf beginJobWithTitle:title firstPath:firstPath control:controlPointer];
@@ -591,14 +591,14 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
                                affectedDirectories:affected
                                   clearCutOnSuccess:clearCutOnSuccess];
             });
-            funcler_op_control_destroy(&control);
+            hykl_op_control_destroy(&control);
         }
     });
 }
 
 - (void)beginJobWithTitle:(NSString *)title
                 firstPath:(NSString *)firstPath
-                  control:(FunclerOpControl *)control
+                  control:(HyklOpControl *)control
 {
     self.activeControl = control;
     self.operationPaused = NO;
@@ -647,9 +647,9 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
     }
     if (affectedDirectories.count > 0) {
         [[NSNotificationCenter defaultCenter]
-            postNotificationName:FunclerFileOperationsDidFinishNotification
+            postNotificationName:HyklFileOperationsDidFinishNotification
                           object:self
-                        userInfo:@{ FunclerAffectedDirectoriesKey : affectedDirectories }];
+                        userInfo:@{ HyklAffectedDirectoriesKey : affectedDirectories }];
     }
     if (rc < 0 && rc != -ECANCELED) {
         int code = -rc;
@@ -783,7 +783,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
         return;
     }
     self.operationPaused = !self.operationPaused;
-    funcler_op_control_set_paused(self.activeControl, self.operationPaused);
+    hykl_op_control_set_paused(self.activeControl, self.operationPaused);
     self.pauseButton.title = self.operationPaused ? @"Resume" : @"Pause";
 }
 
@@ -796,7 +796,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
     self.operationPaused = NO;
     self.pauseButton.title = @"Pause";
     self.cancelButton.enabled = NO;
-    funcler_op_control_cancel(self.activeControl);
+    hykl_op_control_cancel(self.activeControl);
 }
 
 - (BOOL)windowShouldClose:(NSWindow *)sender
@@ -805,17 +805,17 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
     if (self.activeControl != NULL) {
         self.operationPaused = NO;
         self.pauseButton.title = @"Pause";
-        funcler_op_control_cancel(self.activeControl);
+        hykl_op_control_cancel(self.activeControl);
     }
     return YES;
 }
 
 #pragma mark - Alerts
 
-- (FunclerConflictAction)promptForConflictFromSource:(NSString *)srcPath
+- (HyklConflictAction)promptForConflictFromSource:(NSString *)srcPath
                                          destination:(NSString *)dstPath
                                          isDirectory:(BOOL)isDirectory
-                                             control:(FunclerOpControl *)control
+                                             control:(HyklOpControl *)control
 {
     NSAlert *alert = [[NSAlert alloc] init];
     alert.alertStyle = NSAlertStyleWarning;
@@ -838,18 +838,18 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
     alert.accessoryView = accessory;
 
     NSModalResponse response = [alert runModal];
-    FunclerConflictAction action;
+    HyklConflictAction action;
     if (response == NSAlertFirstButtonReturn) {
-        action = isDirectory ? FUNCLER_CONFLICT_MERGE : FUNCLER_CONFLICT_REPLACE;
+        action = isDirectory ? HYKL_CONFLICT_MERGE : HYKL_CONFLICT_REPLACE;
     } else if (response == NSAlertSecondButtonReturn) {
-        action = FUNCLER_CONFLICT_SKIP;
+        action = HYKL_CONFLICT_SKIP;
     } else if (response == NSAlertThirdButtonReturn) {
-        action = FUNCLER_CONFLICT_KEEP_BOTH;
+        action = HYKL_CONFLICT_KEEP_BOTH;
     } else {
-        action = FUNCLER_CONFLICT_CANCEL_ALL;
+        action = HYKL_CONFLICT_CANCEL_ALL;
     }
     if (applyAll.state == NSControlStateValueOn && control != NULL) {
-        funcler_op_control_set_apply_all(control, action);
+        hykl_op_control_set_apply_all(control, action);
     }
     return action;
 }
@@ -874,7 +874,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
         [message appendFormat:@"\n%@", path];
     }
     if (code == EACCES || code == EPERM) {
-        [message appendString:@"\n\nPermission denied. If this location is protected, grant Funcler Full Disk Access in System Settings > Privacy & Security."];
+        [message appendString:@"\n\nPermission denied. If this location is protected, grant Hykl Full Disk Access in System Settings > Privacy & Security."];
     }
     return message;
 }
@@ -894,7 +894,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
         }
     }
     if (permissionDenied) {
-        [message appendString:@"\n\nPermission denied. If this location is protected, grant Funcler Full Disk Access in System Settings > Privacy & Security."];
+        [message appendString:@"\n\nPermission denied. If this location is protected, grant Hykl Full Disk Access in System Settings > Privacy & Security."];
     }
     return message;
 }
@@ -916,7 +916,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
     [pasteboard writeObjects:urls];
     self.pasteboardChangeCount = pasteboard.changeCount;
     self.cutPaths = isCut ? normalized : @[];
-    [[NSNotificationCenter defaultCenter] postNotificationName:FunclerClipboardStateDidChangeNotification
+    [[NSNotificationCenter defaultCenter] postNotificationName:HyklClipboardStateDidChangeNotification
                                                         object:self];
 }
 
@@ -967,7 +967,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
             self.pasteboardChangeCount = changeCount;
             if (hadCutPaths) {
                 self.cutPaths = @[];
-                [[NSNotificationCenter defaultCenter] postNotificationName:FunclerClipboardStateDidChangeNotification
+                [[NSNotificationCenter defaultCenter] postNotificationName:HyklClipboardStateDidChangeNotification
                                                                     object:self];
             }
         }
@@ -998,7 +998,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
         return;
     }
     self.cutPaths = @[];
-    [[NSNotificationCenter defaultCenter] postNotificationName:FunclerClipboardStateDidChangeNotification
+    [[NSNotificationCenter defaultCenter] postNotificationName:HyklClipboardStateDidChangeNotification
                                                         object:self];
 }
 
@@ -1008,7 +1008,7 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
     [pasteboard clearContents];
     self.pasteboardChangeCount = pasteboard.changeCount;
     self.cutPaths = @[];
-    [[NSNotificationCenter defaultCenter] postNotificationName:FunclerClipboardStateDidChangeNotification
+    [[NSNotificationCenter defaultCenter] postNotificationName:HyklClipboardStateDidChangeNotification
                                                         object:self];
 }
 

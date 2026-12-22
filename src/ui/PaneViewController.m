@@ -8,40 +8,43 @@
 #import <unistd.h>
 
 #import "FileOpsController.h"
+#import "FileIconProvider.h"
+#import "PaneAppearance.h"
+#import "ThemeManager.h"
 #import "archive.h"
 #import "power.h"
 #import "vfs.h"
 
-@protocol FunclerTableViewEvents <NSObject>
-- (BOOL)funclerTableView:(NSTableView *)tableView handleKeyDown:(NSEvent *)event;
-- (void)funclerTableViewBecameFirstResponder:(NSTableView *)tableView;
-- (void)funclerTableViewMouseDown:(NSTableView *)tableView;
+@protocol HyklTableViewEvents <NSObject>
+- (BOOL)hyklTableView:(NSTableView *)tableView handleKeyDown:(NSEvent *)event;
+- (void)hyklTableViewBecameFirstResponder:(NSTableView *)tableView;
+- (void)hyklTableViewMouseDown:(NSTableView *)tableView;
 @end
 
-@interface FunclerTableView : NSTableView
-@property (nonatomic, weak) id<FunclerTableViewEvents> paneOwner;
+@interface HyklTableView : NSTableView
+@property (nonatomic, weak) id<HyklTableViewEvents> paneOwner;
 @end
 
-@implementation FunclerTableView
+@implementation HyklTableView
 
 - (BOOL)becomeFirstResponder
 {
     BOOL became = [super becomeFirstResponder];
     if (became) {
-        [self.paneOwner funclerTableViewBecameFirstResponder:self];
+        [self.paneOwner hyklTableViewBecameFirstResponder:self];
     }
     return became;
 }
 
 - (void)mouseDown:(NSEvent *)event
 {
-    [self.paneOwner funclerTableViewMouseDown:self];
+    [self.paneOwner hyklTableViewMouseDown:self];
     [super mouseDown:event];
 }
 
 - (void)keyDown:(NSEvent *)event
 {
-    if ([self.paneOwner funclerTableView:self handleKeyDown:event]) {
+    if ([self.paneOwner hyklTableView:self handleKeyDown:event]) {
         return;
     }
     [super keyDown:event];
@@ -49,11 +52,11 @@
 
 @end
 
-@interface FunclerPaneView : NSView
+@interface HyklPaneView : NSView
 @property (nonatomic, assign, getter=isActive) BOOL active;
 @end
 
-@implementation FunclerPaneView
+@implementation HyklPaneView
 
 - (void)setActive:(BOOL)active
 {
@@ -66,21 +69,27 @@
 - (void)drawRect:(NSRect)dirtyRect
 {
     [super drawRect:dirtyRect];
+    HyklThemeManager *theme = [HyklThemeManager shared];
+    NSColor *background = self.active ? theme.palette.bgActivePane : theme.palette.bgPrimary;
+    [background setFill];
+    NSRectFillUsingOperation(dirtyRect, NSCompositingOperationSourceOver);
     if (self.active) {
-        [[NSColor controlAccentColor] setStroke];
-        NSBezierPath *border = [NSBezierPath bezierPathWithRect:NSInsetRect(self.bounds, 1.5, 1.5)];
-        border.lineWidth = 2.0;
-        [border stroke];
+        [theme.palette.accent setFill];
+        NSRect accent = NSMakeRect(NSMinX(self.bounds), NSMaxY(self.bounds) - 2.0,
+                                   NSWidth(self.bounds), 2.0);
+        NSRectFill(accent);
     }
 }
 
 @end
 
-@interface FunclerTableRowView : NSTableRowView
+@interface HyklTableRowView : NSTableRowView
 @property (nonatomic, strong, nullable) NSColor *tintColor;
+@property (nonatomic, strong, nullable) NSColor *selectionColor;
+@property (nonatomic, assign) CGFloat selectionRadius;
 @end
 
-@implementation FunclerTableRowView
+@implementation HyklTableRowView
 
 - (void)drawBackgroundInRect:(NSRect)dirtyRect
 {
@@ -91,9 +100,22 @@
     }
 }
 
+- (void)drawSelectionInRect:(NSRect)dirtyRect
+{
+    if (!self.selected || self.selectionColor == nil) {
+        [super drawSelectionInRect:dirtyRect];
+        return;
+    }
+    [self.selectionColor setFill];
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(dirtyRect, 2.0, 1.0)
+                                                         xRadius:self.selectionRadius
+                                                         yRadius:self.selectionRadius];
+    [path fill];
+}
+
 @end
 
-static NSString *FunclerFormatByteCount(uint64_t bytes)
+static NSString *HyklFormatByteCount(uint64_t bytes)
 {
     if (bytes < 1024ULL) {
         return [NSString stringWithFormat:@"%llu B", (unsigned long long)bytes];
@@ -108,15 +130,15 @@ static NSString *FunclerFormatByteCount(uint64_t bytes)
     return [NSString stringWithFormat:@"%.1f GB", value / (1024.0 * 1024.0 * 1024.0)];
 }
 
-static NSString *FunclerFormatSize(const FunclerEntry *entry)
+static NSString *HyklFormatSize(const HyklEntry *entry)
 {
-    if (entry->type == FUNCLER_ENTRY_DIR) {
+    if (entry->type == HYKL_ENTRY_DIR) {
         return @"\u2014";
     }
-    return FunclerFormatByteCount(entry->size);
+    return HyklFormatByteCount(entry->size);
 }
 
-static NSString *FunclerFormatDate(int64_t seconds)
+static NSString *HyklFormatDate(int64_t seconds)
 {
     time_t when = (time_t)seconds;
     struct tm local;
@@ -131,23 +153,23 @@ static NSString *FunclerFormatDate(int64_t seconds)
     return result != nil ? result : @"";
 }
 
-@interface FunclerPaneTabState : NSObject
+@interface HyklPaneTabState : NSObject
 @property (nonatomic, copy) NSString *path;
 @property (nonatomic, copy) NSString *filter;
 @property (nonatomic, assign) BOOL showHidden;
-@property (nonatomic, assign) FunclerSortKey sortKey;
+@property (nonatomic, assign) HyklSortKey sortKey;
 @property (nonatomic, assign) BOOL ascending;
 @property (nonatomic, copy, nullable) NSString *archivePath;
 @property (nonatomic, copy) NSString *innerDirectory;
 @property (nonatomic, copy, nullable) NSString *selectedName;
-@property (nonatomic, assign) FunclerArchiveIndex *archiveIndex;
+@property (nonatomic, assign) HyklArchiveIndex *archiveIndex;
 @end
 
-@implementation FunclerPaneTabState
+@implementation HyklPaneTabState
 - (void)dealloc
 {
     if (_archiveIndex != NULL) {
-        funcler_archive_index_free(_archiveIndex);
+        hykl_archive_index_free(_archiveIndex);
         free(_archiveIndex);
         _archiveIndex = NULL;
     }
@@ -155,41 +177,40 @@ static NSString *FunclerFormatDate(int64_t seconds)
 @end
 
 @interface PaneViewController () <NSTableViewDataSource, NSTableViewDelegate,
-                                 NSSearchFieldDelegate, FunclerTableViewEvents>
+                                 NSSearchFieldDelegate, HyklTableViewEvents>
 {
-    FunclerDirList _dirList;
+    HyklDirList _dirList;
     uint32_t *_filteredIndices;
     size_t _filteredCapacity;
     size_t _filteredCount;
-    FunclerDiffStatus *_diffStatus;
+    HyklDiffStatus *_diffStatus;
     size_t _diffStatusCount;
-    FunclerOpControl *_sizeControl;
+    HyklOpControl *_sizeControl;
 }
 
 @property (nonatomic, assign) uint64_t loadGeneration;
 @property (nonatomic, assign) int lastError;
-@property (nonatomic, assign) FunclerSortKey sortKey;
+@property (nonatomic, assign) HyklSortKey sortKey;
 @property (nonatomic, assign) BOOL sortAscending;
 @property (nonatomic, assign) NSUInteger watcherGeneration;
 @property (nonatomic, assign) BOOL updatingSortDescriptors;
 @property (nonatomic, copy, readwrite) NSString *currentPath;
-@property (nonatomic, strong) FunclerTableView *tableView;
+@property (nonatomic, strong) HyklTableView *tableView;
 @property (nonatomic, strong) NSScrollView *scrollView;
 @property (nonatomic, strong) NSTextField *pathField;
 @property (nonatomic, strong) NSSearchField *filterField;
 @property (nonatomic, strong) NSTextField *statusField;
 @property (nonatomic, strong) NSStackView *tabBar;
-@property (nonatomic, strong) NSMutableArray<FunclerPaneTabState *> *tabs;
+@property (nonatomic, strong) NSMutableArray<HyklPaneTabState *> *tabs;
 @property (nonatomic, assign) NSUInteger activeTabIndex;
 @property (nonatomic, copy, nullable) NSString *archivePath;
 @property (nonatomic, copy) NSString *innerDirectory;
-@property (nonatomic, assign) FunclerArchiveIndex *archiveIndex;
-@property (nonatomic, assign) FunclerOpControl *archiveLoadControl;
+@property (nonatomic, assign) HyklArchiveIndex *archiveIndex;
+@property (nonatomic, assign) HyklOpControl *archiveLoadControl;
 @property (nonatomic, copy, nullable) NSString *transientStatus;
 @property (nonatomic, strong) dispatch_queue_t loadQueue;
 @property (nonatomic, strong) dispatch_queue_t watchQueue;
 @property (nonatomic, strong, nullable) dispatch_source_t watcherSource;
-@property (nonatomic, strong) NSMutableDictionary<NSString *, NSImage *> *iconCache;
 @property (nonatomic, strong) NSMutableIndexSet *markedRows;
 @property (nonatomic, assign) NSInteger cursorRow;
 @property (nonatomic, copy) NSString *pendingPrefix;
@@ -203,24 +224,26 @@ static NSString *FunclerFormatDate(int64_t seconds)
 - (void)loadPath:(NSString *)path;
 - (void)loadArchiveDirectory:(NSString *)innerDirectory reloadIndex:(BOOL)reloadIndex;
 - (void)enterArchiveAtPath:(NSString *)path;
-- (void)finishArchiveList:(FunclerDirList)list error:(int)error generation:(uint64_t)generation
-                    state:(FunclerPaneTabState *)state loadedIndex:(FunclerArchiveIndex *)loadedIndex;
+- (void)finishArchiveList:(HyklDirList)list error:(int)error generation:(uint64_t)generation
+                    state:(HyklPaneTabState *)state loadedIndex:(HyklArchiveIndex *)loadedIndex;
 - (void)syncActiveTabState;
 - (void)refreshTabBar;
 - (void)archiveReadOnly;
 - (NSArray<NSString *> *)selectedArchiveMembers;
 - (void)extractSelectedArchiveMemberForPreview:(BOOL)preview;
 - (void)finishExtractedArchiveURL:(NSURL *)url preview:(BOOL)preview;
-- (void)finishLoadingList:(FunclerDirList)list
+- (void)finishLoadingList:(HyklDirList)list
                     error:(int)error
                      path:(NSString *)path
                generation:(uint64_t)generation
-                  sortKey:(FunclerSortKey)key
+                  sortKey:(HyklSortKey)key
                 ascending:(BOOL)ascending;
 - (void)recomputeFilter;
 - (void)reloadTablePreservingSelection;
 - (void)updateStatus;
 - (void)updateActiveAppearance;
+- (void)applyTheme;
+- (void)themeDidChange:(NSNotification *)notification;
 - (void)clearList;
 - (void)clearSelectionState;
 - (void)syncTableSelection;
@@ -228,14 +251,17 @@ static NSString *FunclerFormatDate(int64_t seconds)
 - (void)applyCutAppearanceToRowView:(NSTableRowView *)rowView row:(NSInteger)row;
 - (void)clearDiff;
 - (void)recomputeOwnDiff;
-- (FunclerDiffStatus)diffStatusForEntry:(const FunclerEntry *)entry;
-- (NSString *)diffLabelForStatus:(FunclerDiffStatus)status;
-- (NSColor *)diffColorForStatus:(FunclerDiffStatus)status;
+- (HyklDiffStatus)diffStatusForEntry:(const HyklEntry *)entry;
+- (NSString *)diffLabelForStatus:(HyklDiffStatus)status;
+- (NSColor *)diffColorForStatus:(HyklDiffStatus)status;
 - (void)cancelSizeTask;
-- (NSDictionary *)cachedSizeForEntry:(const FunclerEntry *)entry name:(NSString *)name;
+- (NSDictionary *)cachedSizeForEntry:(const HyklEntry *)entry name:(NSString *)name;
 - (void)calculateFolderSizesForNames:(NSArray<NSString *> *)names mtimes:(NSDictionary *)mtimes;
 - (void)requestSearch;
 - (void)requestBatchRename;
+- (void)requestTransferPickerForMove:(BOOL)move;
+- (void)pinCurrentDirectory;
+- (void)transferSelectionToPinnedSlot:(NSUInteger)slot move:(BOOL)move;
 - (void)handleFileOpsFinished:(NSNotification *)notification;
 - (void)handleClipboardChanged:(NSNotification *)notification;
 - (NSArray<NSString *> *)actionPaths;
@@ -259,8 +285,8 @@ static NSString *FunclerFormatDate(int64_t seconds)
 - (void)copy:(id)sender;
 - (void)cut:(id)sender;
 - (void)paste:(id)sender;
-- (const FunclerEntry *)entryForRow:(NSInteger)row;
-- (NSString *)nameForEntry:(const FunclerEntry *)entry;
+- (const HyklEntry *)entryForRow:(NSInteger)row;
+- (NSString *)nameForEntry:(const HyklEntry *)entry;
 - (NSString *)selectedEntryName;
 - (void)selectEntryNamed:(NSString *)name;
 - (void)openSelectedItem;
@@ -281,7 +307,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
         NSString *start = path.length > 0 ? path : NSHomeDirectory();
         _currentPath = [[start stringByExpandingTildeInPath] copy];
         _showHidden = NO;
-        _sortKey = FUNCLER_SORT_NAME;
+        _sortKey = HYKL_SORT_NAME;
         _sortAscending = YES;
         _lastError = 0;
         _filteredIndices = NULL;
@@ -300,7 +326,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
         _archiveIndex = NULL;
         _archiveLoadControl = NULL;
         _transientStatus = nil;
-        FunclerPaneTabState *initialTab = [[FunclerPaneTabState alloc] init];
+        HyklPaneTabState *initialTab = [[HyklPaneTabState alloc] init];
         initialTab.path = _currentPath;
         initialTab.filter = @"";
         initialTab.showHidden = _showHidden;
@@ -310,21 +336,24 @@ static NSString *FunclerFormatDate(int64_t seconds)
         [_tabs addObject:initialTab];
         _loadGeneration = 0;
         _watcherGeneration = 0;
-        _iconCache = [NSMutableDictionary dictionary];
         _markedRows = [NSMutableIndexSet indexSet];
         _cursorRow = -1;
         _pendingPrefix = @"";
         _updatingSelection = NO;
-        _loadQueue = dispatch_queue_create("com.funcler.pane.load", DISPATCH_QUEUE_SERIAL);
-        _watchQueue = dispatch_queue_create("com.funcler.pane.watch", DISPATCH_QUEUE_SERIAL);
+        _loadQueue = dispatch_queue_create("com.hykl.pane.load", DISPATCH_QUEUE_SERIAL);
+        _watchQueue = dispatch_queue_create("com.hykl.pane.watch", DISPATCH_QUEUE_SERIAL);
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
         [center addObserver:self
                    selector:@selector(handleFileOpsFinished:)
-                       name:FunclerFileOperationsDidFinishNotification
+                       name:HyklFileOperationsDidFinishNotification
                      object:nil];
         [center addObserver:self
                    selector:@selector(handleClipboardChanged:)
-                       name:FunclerClipboardStateDidChangeNotification
+                       name:HyklClipboardStateDidChangeNotification
+                     object:nil];
+        [center addObserver:self
+                   selector:@selector(themeDidChange:)
+                       name:HyklThemeDidChangeNotification
                      object:nil];
     }
     return self;
@@ -339,14 +368,14 @@ static NSString *FunclerFormatDate(int64_t seconds)
         dispatch_source_cancel(source);
     }
     if (_sizeControl != NULL) {
-        funcler_op_control_cancel(_sizeControl);
+        hykl_op_control_cancel(_sizeControl);
         _sizeControl = NULL;
     }
     if (_archiveLoadControl != NULL) {
-        funcler_op_control_cancel(_archiveLoadControl);
+        hykl_op_control_cancel(_archiveLoadControl);
         _archiveLoadControl = NULL;
     }
-    funcler_dir_free(&_dirList);
+    hykl_dir_free(&_dirList);
     free(_filteredIndices);
     _filteredIndices = NULL;
     free(_diffStatus);
@@ -356,7 +385,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
 - (void)loadView
 {
-    FunclerPaneView *root = [[FunclerPaneView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 560.0, 700.0)];
+    HyklPaneView *root = [[HyklPaneView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 560.0, 700.0)];
     self.view = root;
 }
 
@@ -364,7 +393,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
 {
     [super viewDidLoad];
 
-    FunclerPaneView *root = (FunclerPaneView *)self.view;
+    HyklPaneView *root = (HyklPaneView *)self.view;
 
     NSStackView *tabBar = [[NSStackView alloc] initWithFrame:NSZeroRect];
     tabBar.translatesAutoresizingMaskIntoConstraints = NO;
@@ -373,7 +402,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
     tabBar.spacing = 4.0;
 
     NSButton *addTabButton = [NSButton buttonWithTitle:@"+" target:self action:@selector(newTabAction:)];
-    addTabButton.bezelStyle = NSBezelStyleSmallSquare;
+    addTabButton.bordered = NO;
     addTabButton.font = [NSFont systemFontOfSize:11.0];
     [tabBar addArrangedSubview:addTabButton];
 
@@ -404,9 +433,9 @@ static NSString *FunclerFormatDate(int64_t seconds)
     scrollView.hasVerticalScroller = YES;
     scrollView.hasHorizontalScroller = NO;
     scrollView.autohidesScrollers = YES;
-    scrollView.borderType = NSBezelBorder;
+    scrollView.borderType = NSNoBorder;
 
-    FunclerTableView *tableView = [[FunclerTableView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 540.0, 500.0)];
+    HyklTableView *tableView = [[HyklTableView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 540.0, 500.0)];
     tableView.paneOwner = self;
     tableView.dataSource = self;
     tableView.delegate = self;
@@ -510,24 +539,42 @@ static NSString *FunclerFormatDate(int64_t seconds)
         return;
     }
     _active = active;
-    if ([self.view isKindOfClass:[FunclerPaneView class]]) {
-        ((FunclerPaneView *)self.view).active = active;
+    if ([self.view isKindOfClass:[HyklPaneView class]]) {
+        ((HyklPaneView *)self.view).active = active;
     }
     [self updateActiveAppearance];
 }
 
 - (void)updateActiveAppearance
 {
-    if (self.pathField == nil) {
+    if ([self.view isKindOfClass:[HyklPaneView class]]) {
+        ((HyklPaneView *)self.view).active = self.isActive;
+    }
+    [self applyTheme];
+}
+
+- (void)applyTheme
+{
+    if (self.pathField == nil || self.statusField == nil) {
         return;
     }
-    self.pathField.backgroundColor = self.isActive
-        ? [[NSColor controlAccentColor] colorWithAlphaComponent:0.12]
-        : [NSColor textBackgroundColor];
-    self.statusField.textColor = self.isActive ? [NSColor labelColor] : [NSColor secondaryLabelColor];
-    if ([self.view isKindOfClass:[FunclerPaneView class]]) {
-        ((FunclerPaneView *)self.view).active = self.isActive;
-    }
+    [HyklPaneAppearance applyTheme:[HyklThemeManager shared]
+                                  root:self.view
+                                 table:self.tableView
+                              pathField:self.pathField
+                            filterField:self.filterField
+                                tabBar:self.tabBar
+                            statusField:self.statusField
+                                 active:self.isActive];
+}
+
+- (void)themeDidChange:(NSNotification *)notification
+{
+    (void)notification;
+    [self applyTheme];
+    [self refreshTabBar];
+    [self.tableView reloadData];
+    [self updateCutAppearance];
 }
 
 #pragma mark - Tabs
@@ -547,7 +594,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
     if (self.activeTabIndex >= self.tabs.count) {
         return;
     }
-    FunclerPaneTabState *state = self.tabs[self.activeTabIndex];
+    HyklPaneTabState *state = self.tabs[self.activeTabIndex];
     state.path = self.currentPath ?: @"";
     state.filter = self.filterField.stringValue ?: @"";
     state.showHidden = self.showHidden;
@@ -561,7 +608,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
     }
 }
 
-- (NSString *)tabTitleForState:(FunclerPaneTabState *)state
+- (NSString *)tabTitleForState:(HyklPaneTabState *)state
 {
     NSString *base = state.archivePath.length > 0 ? state.archivePath.lastPathComponent
                                                    : state.path.lastPathComponent;
@@ -579,7 +626,6 @@ static NSString *FunclerFormatDate(int64_t seconds)
     if (self.tabBar == nil) {
         return;
     }
-    NSView *plusButton = self.tabBar.arrangedSubviews.lastObject;
     while (self.tabBar.arrangedSubviews.count > 1) {
         NSView *view = self.tabBar.arrangedSubviews.firstObject;
         [self.tabBar removeArrangedSubview:view];
@@ -587,21 +633,21 @@ static NSString *FunclerFormatDate(int64_t seconds)
     }
     self.tabBar.hidden = self.tabs.count < 2;
     if (self.tabs.count < 2) {
+        [self applyTheme];
         return;
     }
     for (NSUInteger i = 0; i < self.tabs.count; i++) {
-        FunclerPaneTabState *state = self.tabs[i];
+        HyklPaneTabState *state = self.tabs[i];
         NSButton *button = [NSButton buttonWithTitle:[self tabTitleForState:state]
                                                target:self
                                                action:@selector(tabButtonAction:)];
         button.tag = (NSInteger)i;
-        button.bezelStyle = NSBezelStyleTexturedRounded;
-        button.font = [NSFont systemFontOfSize:11.0];
-        button.contentTintColor = i == self.activeTabIndex ? [NSColor controlAccentColor]
-                                                           : [NSColor secondaryLabelColor];
+        button.bordered = NO;
+        button.contentTintColor = i == self.activeTabIndex
+            ? [HyklThemeManager shared].palette.accent : [HyklThemeManager shared].palette.textMuted;
         [self.tabBar insertArrangedSubview:button atIndex:self.tabBar.arrangedSubviews.count - 1];
     }
-    (void)plusButton;
+    [self applyTheme];
 }
 
 - (void)tabButtonAction:(NSButton *)sender
@@ -624,7 +670,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
     }
     [self syncActiveTabState];
     self.activeTabIndex = index;
-    FunclerPaneTabState *state = self.tabs[index];
+    HyklPaneTabState *state = self.tabs[index];
     self.currentPath = state.path;
     self.showHidden = state.showHidden;
     self.sortKey = state.sortKey;
@@ -650,8 +696,8 @@ static NSString *FunclerFormatDate(int64_t seconds)
 - (void)newTab
 {
     [self syncActiveTabState];
-    FunclerPaneTabState *current = self.tabs[self.activeTabIndex];
-    FunclerPaneTabState *state = [[FunclerPaneTabState alloc] init];
+    HyklPaneTabState *current = self.tabs[self.activeTabIndex];
+    HyklPaneTabState *state = [[HyklPaneTabState alloc] init];
     state.path = current.path;
     state.filter = current.filter;
     state.showHidden = current.showHidden;
@@ -730,6 +776,49 @@ static NSString *FunclerFormatDate(int64_t seconds)
     [self loadPath:standardized];
 }
 
+- (void)navigateToPinnedSlot:(NSUInteger)slot
+{
+    if (slot >= 9) {
+        return;
+    }
+    NSString *path = [[HyklThemeManager shared] pinnedPathAtIndex:slot];
+    if (path.length == 0) {
+        [self showStatusMessage:[NSString stringWithFormat:@"Pinned slot %lu is empty", (unsigned long)(slot + 1)]];
+        return;
+    }
+    self.transientStatus = nil;
+    [self navigateToPath:path];
+}
+
+- (void)pinCurrentDirectory
+{
+    if (self.isBrowsingArchive) {
+        [self archiveReadOnly];
+        return;
+    }
+    NSInteger slot = [[HyklThemeManager shared] togglePinnedPath:self.currentPath];
+    if (slot > 0) {
+        [self showStatusMessage:[NSString stringWithFormat:@"Pinned to slot %ld", (long)slot]];
+    } else if (slot == 0) {
+        [self showStatusMessage:@"Unpinned"];
+    } else {
+        [self showStatusMessage:@"No free pin slots"];
+    }
+}
+
+- (void)transferSelectionToPinnedSlot:(NSUInteger)slot move:(BOOL)move
+{
+    if (slot >= 9) {
+        return;
+    }
+    NSString *path = [[HyklThemeManager shared] pinnedPathAtIndex:slot];
+    if (path.length == 0) {
+        [self showStatusMessage:[NSString stringWithFormat:@"Pinned slot %lu is empty", (unsigned long)(slot + 1)]];
+        return;
+    }
+    [self transferSelectionToDirectory:path move:move];
+}
+
 - (void)navigateToParent
 {
     if (self.isBrowsingArchive) {
@@ -790,7 +879,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
 {
     BOOL pathChanged = ![self.currentPath isEqualToString:path];
     if (self.archiveLoadControl != NULL) {
-        funcler_op_control_cancel(self.archiveLoadControl);
+        hykl_op_control_cancel(self.archiveLoadControl);
         self.archiveLoadControl = NULL;
     }
     self.archivePath = nil;
@@ -809,7 +898,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
     self.currentPath = [path copy];
     self.pathField.stringValue = self.currentPath;
     if (self.activeTabIndex < self.tabs.count) {
-        FunclerPaneTabState *state = self.tabs[self.activeTabIndex];
+        HyklPaneTabState *state = self.tabs[self.activeTabIndex];
         state.path = self.currentPath;
         state.archivePath = nil;
         state.innerDirectory = @"";
@@ -823,23 +912,23 @@ static NSString *FunclerFormatDate(int64_t seconds)
         [self startWatcherForPath:self.currentPath];
     }
 
-    FunclerSortKey key = self.sortKey;
+    HyklSortKey key = self.sortKey;
     BOOL ascending = self.sortAscending;
     NSString *pathCopy = [self.currentPath copy];
     __weak PaneViewController *weakSelf = self;
 
     dispatch_async(self.loadQueue, ^{
-        FunclerDirList list;
+        HyklDirList list;
         memset(&list, 0, sizeof(list));
-        int error = funcler_dir_read(pathCopy.fileSystemRepresentation, &list);
+        int error = hykl_dir_read(pathCopy.fileSystemRepresentation, &list);
         if (error == 0) {
-            funcler_dir_sort(&list, key, ascending ? true : false, true);
+            hykl_dir_sort(&list, key, ascending ? true : false, true);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
-            FunclerDirList result = list;
+            HyklDirList result = list;
             PaneViewController *strongSelf = weakSelf;
             if (strongSelf == nil) {
-                funcler_dir_free(&result);
+                hykl_dir_free(&result);
                 return;
             }
             [strongSelf finishLoadingList:result
@@ -857,9 +946,9 @@ static NSString *FunclerFormatDate(int64_t seconds)
     if (!self.isBrowsingArchive || self.activeTabIndex >= self.tabs.count) {
         return;
     }
-    FunclerPaneTabState *state = self.tabs[self.activeTabIndex];
+    HyklPaneTabState *state = self.tabs[self.activeTabIndex];
     if (self.archiveLoadControl != NULL) {
-        funcler_op_control_cancel(self.archiveLoadControl);
+        hykl_op_control_cancel(self.archiveLoadControl);
         self.archiveLoadControl = NULL;
     }
     [self.folderSizeCache removeAllObjects];
@@ -885,10 +974,10 @@ static NSString *FunclerFormatDate(int64_t seconds)
     NSString *inner = [self.innerDirectory copy];
     [self startWatcherForPath:archive];
 
-    FunclerArchiveIndex *cachedIndex = state.archiveIndex;
+    HyklArchiveIndex *cachedIndex = state.archiveIndex;
     BOOL needsIndex = reloadIndex || cachedIndex == NULL;
-    FunclerArchiveIndex *newIndex = needsIndex ? calloc(1, sizeof(*newIndex)) : NULL;
-    FunclerOpControl *control = needsIndex ? malloc(sizeof(*control)) : NULL;
+    HyklArchiveIndex *newIndex = needsIndex ? calloc(1, sizeof(*newIndex)) : NULL;
+    HyklOpControl *control = needsIndex ? malloc(sizeof(*control)) : NULL;
     if (needsIndex && (newIndex == NULL || control == NULL)) {
         free(newIndex);
         free(control);
@@ -896,7 +985,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
         [self updateStatus];
         return;
     }
-    if (needsIndex && funcler_op_control_init(control) != 0) {
+    if (needsIndex && hykl_op_control_init(control) != 0) {
         free(newIndex);
         free(control);
         self.lastError = -ENOMEM;
@@ -906,24 +995,24 @@ static NSString *FunclerFormatDate(int64_t seconds)
     if (needsIndex) {
         self.archiveLoadControl = control;
     }
-    FunclerArchiveIndex *existingIndex = needsIndex ? NULL : cachedIndex;
-    FunclerSortKey key = self.sortKey;
+    HyklArchiveIndex *existingIndex = needsIndex ? NULL : cachedIndex;
+    HyklSortKey key = self.sortKey;
     BOOL ascending = self.sortAscending;
     __weak PaneViewController *weakSelf = self;
     dispatch_async(self.loadQueue, ^{
-        FunclerArchiveIndex *index = existingIndex;
+        HyklArchiveIndex *index = existingIndex;
         int error = needsIndex
-            ? funcler_archive_index_read(archive.fileSystemRepresentation, control, newIndex) : 0;
+            ? hykl_archive_index_read(archive.fileSystemRepresentation, control, newIndex) : 0;
         if (error == 0 && needsIndex) {
             index = newIndex;
         }
-        __block FunclerDirList list;
+        __block HyklDirList list;
         memset(&list, 0, sizeof(list));
         if (error == 0) {
-            error = funcler_archive_list_dir(index, inner.UTF8String, &list);
+            error = hykl_archive_list_dir(index, inner.UTF8String, &list);
         }
         if (error == 0) {
-            funcler_dir_sort(&list, key, ascending ? true : false, true);
+            hykl_dir_sort(&list, key, ascending ? true : false, true);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             PaneViewController *strong = weakSelf;
@@ -931,13 +1020,13 @@ static NSString *FunclerFormatDate(int64_t seconds)
                 if (strong != nil && strong.archiveLoadControl == control) {
                     strong.archiveLoadControl = NULL;
                 }
-                funcler_op_control_destroy(control);
+                hykl_op_control_destroy(control);
                 free(control);
             }
             if (strong == nil) {
-                funcler_dir_free(&list);
+                hykl_dir_free(&list);
                 if (needsIndex) {
-                    funcler_archive_index_free(newIndex);
+                    hykl_archive_index_free(newIndex);
                     free(newIndex);
                 }
                 return;
@@ -945,27 +1034,27 @@ static NSString *FunclerFormatDate(int64_t seconds)
             [strong finishArchiveList:list error:error generation:generation state:state
                           loadedIndex:needsIndex && error == 0 ? newIndex : NULL];
             if (needsIndex && error != 0) {
-                funcler_archive_index_free(newIndex);
+                hykl_archive_index_free(newIndex);
                 free(newIndex);
             }
         });
     });
 }
 
-- (void)finishArchiveList:(FunclerDirList)list error:(int)error generation:(uint64_t)generation
-                    state:(FunclerPaneTabState *)state loadedIndex:(FunclerArchiveIndex *)loadedIndex
+- (void)finishArchiveList:(HyklDirList)list error:(int)error generation:(uint64_t)generation
+                    state:(HyklPaneTabState *)state loadedIndex:(HyklArchiveIndex *)loadedIndex
 {
     if (generation != self.loadGeneration || self.activeTabIndex >= self.tabs.count
         || state != self.tabs[self.activeTabIndex] || !self.isBrowsingArchive) {
-        funcler_dir_free(&list);
+        hykl_dir_free(&list);
         if (loadedIndex != NULL) {
-            funcler_archive_index_free(loadedIndex);
+            hykl_archive_index_free(loadedIndex);
             free(loadedIndex);
         }
         return;
     }
     if (error != 0) {
-        funcler_dir_free(&list);
+        hykl_dir_free(&list);
         self.lastError = error;
         [self clearList];
         [self updateStatus];
@@ -973,7 +1062,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
     }
     if (loadedIndex != NULL && loadedIndex != state.archiveIndex) {
         if (state.archiveIndex != NULL) {
-            funcler_archive_index_free(state.archiveIndex);
+            hykl_archive_index_free(state.archiveIndex);
             free(state.archiveIndex);
         }
         state.archiveIndex = loadedIndex;
@@ -981,7 +1070,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
     self.archiveIndex = state.archiveIndex;
     NSString *selectedName = self.pendingRevealName ?: state.selectedName;
     self.pendingRevealName = nil;
-    funcler_dir_free(&_dirList);
+    hykl_dir_free(&_dirList);
     [self clearDiff];
     _dirList = list;
     self.lastError = 0;
@@ -996,19 +1085,19 @@ static NSString *FunclerFormatDate(int64_t seconds)
     [self updateStatus];
 }
 
-- (void)finishLoadingList:(FunclerDirList)list
+- (void)finishLoadingList:(HyklDirList)list
                     error:(int)error
                      path:(NSString *)path
                generation:(uint64_t)generation
-                  sortKey:(FunclerSortKey)key
+                  sortKey:(HyklSortKey)key
                 ascending:(BOOL)ascending
 {
     if (generation != self.loadGeneration || ![self.currentPath isEqualToString:path]) {
-        funcler_dir_free(&list);
+        hykl_dir_free(&list);
         return;
     }
     if (error < 0) {
-        funcler_dir_free(&list);
+        hykl_dir_free(&list);
         [self clearList];
         self.lastError = error;
         if (self.pendingRevealDirectory != nil && [self.pendingRevealDirectory isEqualToString:path]) {
@@ -1027,7 +1116,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
         return;
     }
     if (key != self.sortKey || ascending != self.sortAscending) {
-        funcler_dir_sort(&list, self.sortKey, self.sortAscending, true);
+        hykl_dir_sort(&list, self.sortKey, self.sortAscending, true);
     }
     NSString *selectedName = nil;
     if (self.pendingRevealDirectory != nil && [self.pendingRevealDirectory isEqualToString:path]) {
@@ -1040,7 +1129,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
     } else {
         selectedName = [self selectedEntryName];
     }
-    funcler_dir_free(&_dirList);
+    hykl_dir_free(&_dirList);
     [self clearDiff];
     _dirList = list;
     self.lastError = 0;
@@ -1062,11 +1151,14 @@ static NSString *FunclerFormatDate(int64_t seconds)
         [other updateCutAppearance];
         [other updateStatus];
     }
+    if ([self.delegate respondsToSelector:@selector(pane:didNavigateToPath:)]) {
+        [self.delegate pane:self didNavigateToPath:self.currentPath];
+    }
 }
 
 - (void)clearList
 {
-    funcler_dir_free(&_dirList);
+    hykl_dir_free(&_dirList);
     [self clearDiff];
     _filteredCount = 0;
     self.pendingPrefix = @"";
@@ -1124,20 +1216,24 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
 - (void)applyCutAppearanceToRowView:(NSTableRowView *)rowView row:(NSInteger)row
 {
-    const FunclerEntry *entry = [self entryForRow:row];
+    const HyklEntry *entry = [self entryForRow:row];
     NSString *name = [self nameForEntry:entry];
     NSString *fullPath = name.length > 0
         ? [self.currentPath stringByAppendingPathComponent:name]
         : @"";
     BOOL cut = fullPath.length > 0 && [[FileOpsController sharedController] isPathCut:fullPath];
     rowView.alphaValue = cut ? 0.4 : 1.0;
-    if ([rowView isKindOfClass:[FunclerTableRowView class]]) {
-        FunclerDiffStatus status = [self diffStatusForEntry:entry];
+    if ([rowView isKindOfClass:[HyklTableRowView class]]) {
+        HyklDiffStatus status = [self diffStatusForEntry:entry];
         NSColor *tint = nil;
-        if (self.compareEnabled && status != FUNCLER_DIFF_SAME) {
+        if (self.compareEnabled && status != HYKL_DIFF_SAME) {
             tint = [[self diffColorForStatus:status] colorWithAlphaComponent:0.14];
         }
-        ((FunclerTableRowView *)rowView).tintColor = tint;
+        HyklThemeManager *theme = [HyklThemeManager shared];
+        HyklTableRowView *hyklRow = (HyklTableRowView *)rowView;
+        hyklRow.tintColor = tint;
+        hyklRow.selectionColor = theme.palette.selectionBackground;
+        hyklRow.selectionRadius = theme.cornerRadius;
         [rowView setNeedsDisplay:YES];
     }
 }
@@ -1164,7 +1260,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
         _filteredCount = 0;
         return;
     }
-    _filteredCount = funcler_dir_filter(&_dirList, query, self.showHidden != NO,
+    _filteredCount = hykl_dir_filter(&_dirList, query, self.showHidden != NO,
                                         _filteredIndices, _filteredCapacity);
 }
 
@@ -1206,19 +1302,19 @@ static NSString *FunclerFormatDate(int64_t seconds)
         NSUInteger sizeDiff = 0;
         for (size_t i = 0; i < _diffStatusCount; i++) {
             switch (_diffStatus[i]) {
-                case FUNCLER_DIFF_ONLY_HERE:
+                case HYKL_DIFF_ONLY_HERE:
                     only++;
                     break;
-                case FUNCLER_DIFF_NEWER:
+                case HYKL_DIFF_NEWER:
                     newer++;
                     break;
-                case FUNCLER_DIFF_OLDER:
+                case HYKL_DIFF_OLDER:
                     older++;
                     break;
-                case FUNCLER_DIFF_DIFF_SIZE:
+                case HYKL_DIFF_DIFF_SIZE:
                     sizeDiff++;
                     break;
-                case FUNCLER_DIFF_SAME:
+                case HYKL_DIFF_SAME:
                     break;
             }
         }
@@ -1228,17 +1324,17 @@ static NSString *FunclerFormatDate(int64_t seconds)
     }
     if (self.lastError >= 0) {
         NSInteger row = [self currentRowIndex];
-        const FunclerEntry *entry = [self entryForRow:row];
-        if (entry != NULL && (entry->type == FUNCLER_ENTRY_DIR || entry->type == FUNCLER_ENTRY_SYMLINK)) {
-            if (entry->type == FUNCLER_ENTRY_DIR) {
+        const HyklEntry *entry = [self entryForRow:row];
+        if (entry != NULL && (entry->type == HYKL_ENTRY_DIR || entry->type == HYKL_ENTRY_SYMLINK)) {
+            if (entry->type == HYKL_ENTRY_DIR) {
                 NSString *name = [self nameForEntry:entry];
                 NSDictionary *sizeInfo = [self cachedSizeForEntry:entry name:name];
                 if (sizeInfo != nil) {
                     uint64_t logical = [sizeInfo[@"logical"] unsignedLongLongValue];
                     uint64_t disk = [sizeInfo[@"disk"] unsignedLongLongValue];
                     [status appendFormat:@" | Folder: ~%@ logical, %@ on disk",
-                                         FunclerFormatByteCount(logical),
-                                         FunclerFormatByteCount(disk)];
+                                         HyklFormatByteCount(logical),
+                                         HyklFormatByteCount(disk)];
                 }
             }
         }
@@ -1263,7 +1359,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
     return text != nil ? text : [NSString stringWithFormat:@"Error %d", code];
 }
 
-- (const FunclerEntry *)entryForRow:(NSInteger)row
+- (const HyklEntry *)entryForRow:(NSInteger)row
 {
     if (row < 0 || (size_t)row >= _filteredCount) {
         return NULL;
@@ -1275,12 +1371,12 @@ static NSString *FunclerFormatDate(int64_t seconds)
     return &_dirList.entries[index];
 }
 
-- (NSString *)nameForEntry:(const FunclerEntry *)entry
+- (NSString *)nameForEntry:(const HyklEntry *)entry
 {
     if (entry == NULL) {
         return @"";
     }
-    const char *raw = funcler_entry_name(&_dirList, entry);
+    const char *raw = hykl_entry_name(&_dirList, entry);
     if (raw == NULL) {
         return @"";
     }
@@ -1291,7 +1387,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
 - (NSString *)selectedEntryName
 {
     NSInteger row = [self currentRowIndex];
-    const FunclerEntry *entry = [self entryForRow:row];
+    const HyklEntry *entry = [self entryForRow:row];
     if (entry == NULL) {
         return nil;
     }
@@ -1305,8 +1401,8 @@ static NSString *FunclerFormatDate(int64_t seconds)
     }
     const char *wanted = name.UTF8String;
     for (size_t row = 0; row < _filteredCount; row++) {
-        const FunclerEntry *entry = [self entryForRow:(NSInteger)row];
-        const char *candidate = entry != NULL ? funcler_entry_name(&_dirList, entry) : NULL;
+        const HyklEntry *entry = [self entryForRow:(NSInteger)row];
+        const char *candidate = entry != NULL ? hykl_entry_name(&_dirList, entry) : NULL;
         if (candidate != NULL && wanted != NULL && strcmp(candidate, wanted) == 0) {
             self.cursorRow = (NSInteger)row;
             [self.markedRows removeAllIndexes];
@@ -1335,18 +1431,18 @@ static NSString *FunclerFormatDate(int64_t seconds)
     if (descriptor == nil) {
         return;
     }
-    FunclerSortKey newKey = FUNCLER_SORT_NAME;
+    HyklSortKey newKey = HYKL_SORT_NAME;
     if ([descriptor.key isEqualToString:@"size"]) {
-        newKey = FUNCLER_SORT_SIZE;
+        newKey = HYKL_SORT_SIZE;
     } else if ([descriptor.key isEqualToString:@"mtime"]) {
-        newKey = FUNCLER_SORT_MTIME;
+        newKey = HYKL_SORT_MTIME;
     } else {
-        newKey = FUNCLER_SORT_NAME;
+        newKey = HYKL_SORT_NAME;
     }
     self.sortKey = newKey;
     self.sortAscending = descriptor.ascending;
     if (_dirList.count > 0) {
-        funcler_dir_sort(&_dirList, self.sortKey, self.sortAscending, true);
+        hykl_dir_sort(&_dirList, self.sortKey, self.sortAscending, true);
     }
     [self recomputeOwnDiff];
     if (self.compareEnabled && self.otherPane != nil && self.otherPane != self
@@ -1367,47 +1463,21 @@ static NSString *FunclerFormatDate(int64_t seconds)
     return (NSInteger)_filteredCount;
 }
 
-- (NSImage *)iconForEntry:(const FunclerEntry *)entry name:(NSString *)name
+- (NSImage *)iconForEntry:(const HyklEntry *)entry name:(NSString *)name
 {
-    NSString *key;
-    if (entry->type == FUNCLER_ENTRY_DIR) {
-        key = @"__dir__";
-    } else {
-        NSString *extension = name.pathExtension.lowercaseString;
-        key = extension.length > 0 ? extension : @"__file__";
-    }
-    NSImage *icon = self.iconCache[key];
-    if (icon != nil) {
-        return icon;
-    }
-    NSWorkspace *workspace = [NSWorkspace sharedWorkspace];
-    if ([key isEqualToString:@"__dir__"]) {
-        icon = [workspace iconForFileType:NSFileTypeForHFSTypeCode((OSType)'fldr')];
-    } else if ([key isEqualToString:@"__file__"]) {
-        icon = [workspace iconForFileType:NSFileTypeForHFSTypeCode((OSType)'docu')];
-    } else {
-        icon = [workspace iconForFileType:key];
-    }
-    if (icon == nil) {
-        icon = [workspace iconForFileType:NSFileTypeForHFSTypeCode((OSType)'docu')];
-    }
-    icon = [icon copy];
-    icon.size = NSMakeSize(16.0, 16.0);
-    if (icon != nil) {
-        self.iconCache[key] = icon;
-    }
-    return icon;
+    return [HyklFileIconProvider imageForEntry:entry name:name];
 }
 
 - (NSTableCellView *)tableView:(NSTableView *)tableView
             viewForTableColumn:(NSTableColumn *)tableColumn
                            row:(NSInteger)row
 {
-    const FunclerEntry *entry = [self entryForRow:row];
+    const HyklEntry *entry = [self entryForRow:row];
     if (entry == NULL) {
         return nil;
     }
     NSString *identifier = tableColumn.identifier;
+    HyklThemeManager *theme = [HyklThemeManager shared];
     NSTableCellView *cell = [tableView makeViewWithIdentifier:identifier owner:self];
     if (cell == nil) {
         cell = [[NSTableCellView alloc] initWithFrame:NSZeroRect];
@@ -1416,12 +1486,15 @@ static NSString *FunclerFormatDate(int64_t seconds)
         NSTextField *textField = [NSTextField labelWithString:@""];
         textField.translatesAutoresizingMaskIntoConstraints = NO;
         textField.usesSingleLineMode = YES;
-        textField.font = [NSFont systemFontOfSize:13.0];
+        textField.font = [theme fontOfSize:13.0 weight:NSFontWeightRegular];
         if ([identifier isEqualToString:@"name"]) {
             textField.lineBreakMode = NSLineBreakByTruncatingMiddle;
         } else {
             textField.lineBreakMode = NSLineBreakByTruncatingTail;
-            textField.textColor = [NSColor secondaryLabelColor];
+            textField.textColor = theme.palette.textMuted;
+            if ([identifier isEqualToString:@"size"] || [identifier isEqualToString:@"mtime"]) {
+                textField.font = [theme digitFontOfSize:12.0 weight:NSFontWeightRegular];
+            }
             if ([identifier isEqualToString:@"size"]) {
                 textField.alignment = NSTextAlignmentRight;
             }
@@ -1452,36 +1525,43 @@ static NSString *FunclerFormatDate(int64_t seconds)
             ]];
         }
     }
+    if ([identifier isEqualToString:@"name"]) {
+        cell.textField.font = [theme fontOfSize:13.0 weight:NSFontWeightRegular];
+    } else {
+        cell.textField.font = [theme digitFontOfSize:12.0 weight:NSFontWeightRegular];
+        cell.textField.textColor = theme.palette.textMuted;
+    }
 
     NSString *name = [self nameForEntry:entry];
     if ([identifier isEqualToString:@"name"]) {
-        FunclerDiffStatus diff = [self diffStatusForEntry:entry];
-        if (self.compareEnabled && diff != FUNCLER_DIFF_SAME) {
+        HyklDiffStatus diff = [self diffStatusForEntry:entry];
+        if (self.compareEnabled && diff != HYKL_DIFF_SAME) {
             NSString *label = [self diffLabelForStatus:diff];
             cell.textField.stringValue = [NSString stringWithFormat:@"%@  [%@]", name, label];
             cell.textField.textColor = [self diffColorForStatus:diff];
         } else {
             cell.textField.stringValue = name;
-            cell.textField.textColor = [NSColor labelColor];
+            cell.textField.textColor = [HyklThemeManager shared].palette.textPrimary;
         }
         cell.imageView.image = [self iconForEntry:entry name:name];
+        cell.imageView.contentTintColor = [HyklFileIconProvider tintForEntry:entry name:name];
     } else if ([identifier isEqualToString:@"size"]) {
-        if (entry->type == FUNCLER_ENTRY_DIR) {
+        if (entry->type == HYKL_ENTRY_DIR) {
             NSDictionary *sizeInfo = [self cachedSizeForEntry:entry name:name];
             if (sizeInfo != nil) {
                 uint64_t logical = [sizeInfo[@"logical"] unsignedLongLongValue];
-                cell.textField.stringValue = [@"~" stringByAppendingString:FunclerFormatByteCount(logical)];
-                cell.textField.textColor = [NSColor secondaryLabelColor];
+                cell.textField.stringValue = [@"~" stringByAppendingString:HyklFormatByteCount(logical)];
+                cell.textField.textColor = [HyklThemeManager shared].palette.textMuted;
             } else {
                 cell.textField.stringValue = @"\u2014";
-                cell.textField.textColor = [NSColor secondaryLabelColor];
+                cell.textField.textColor = [HyklThemeManager shared].palette.textMuted;
             }
         } else {
-            cell.textField.stringValue = FunclerFormatSize(entry);
-            cell.textField.textColor = [NSColor secondaryLabelColor];
+            cell.textField.stringValue = HyklFormatSize(entry);
+            cell.textField.textColor = [HyklThemeManager shared].palette.textMuted;
         }
     } else if ([identifier isEqualToString:@"mtime"]) {
-        cell.textField.stringValue = FunclerFormatDate(entry->mtime_sec);
+        cell.textField.stringValue = HyklFormatDate(entry->mtime_sec);
     }
     return cell;
 }
@@ -1497,7 +1577,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
 {
     (void)tableView;
     (void)row;
-    return [[FunclerTableRowView alloc] initWithFrame:NSZeroRect];
+    return [[HyklTableRowView alloc] initWithFrame:NSZeroRect];
 }
 
 - (void)tableView:(NSTableView *)tableView didAddRowView:(NSTableRowView *)rowView forRow:(NSInteger)row
@@ -1537,10 +1617,10 @@ static NSString *FunclerFormatDate(int64_t seconds)
 - (void)enterArchiveAtPath:(NSString *)path
 {
     NSString *standardized = [[path stringByExpandingTildeInPath] stringByStandardizingPath];
-    if (!funcler_archive_is_supported(standardized.fileSystemRepresentation)) {
+    if (!hykl_archive_is_supported(standardized.fileSystemRepresentation)) {
         return;
     }
-    FunclerPaneTabState *state = self.tabs[self.activeTabIndex];
+    HyklPaneTabState *state = self.tabs[self.activeTabIndex];
     BOOL sameArchive = [state.archivePath isEqualToString:standardized];
     state.path = standardized;
     state.archivePath = standardized;
@@ -1557,13 +1637,13 @@ static NSString *FunclerFormatDate(int64_t seconds)
 - (void)openSelectedItem
 {
     NSInteger row = [self currentRowIndex];
-    const FunclerEntry *entry = [self entryForRow:row];
+    const HyklEntry *entry = [self entryForRow:row];
     if (entry == NULL) {
         return;
     }
     NSString *name = [self nameForEntry:entry];
     if (self.isBrowsingArchive) {
-        if (entry->type == FUNCLER_ENTRY_DIR) {
+        if (entry->type == HYKL_ENTRY_DIR) {
             NSString *inner = self.innerDirectory.length > 0
                 ? [self.innerDirectory stringByAppendingFormat:@"/%@", name] : name;
             self.pendingRevealName = nil;
@@ -1575,15 +1655,15 @@ static NSString *FunclerFormatDate(int64_t seconds)
         return;
     }
     NSString *fullPath = [self.currentPath stringByAppendingPathComponent:name];
-    if (entry->type == FUNCLER_ENTRY_DIR) {
+    if (entry->type == HYKL_ENTRY_DIR) {
         [self navigateToPath:fullPath];
         return;
     }
-    if (funcler_archive_is_supported(fullPath.fileSystemRepresentation)) {
+    if (hykl_archive_is_supported(fullPath.fileSystemRepresentation)) {
         [self enterArchiveAtPath:fullPath];
         return;
     }
-    if (entry->type == FUNCLER_ENTRY_SYMLINK) {
+    if (entry->type == HYKL_ENTRY_SYMLINK) {
         BOOL isDirectory = NO;
         if ([[NSFileManager defaultManager] fileExistsAtPath:fullPath isDirectory:&isDirectory] && isDirectory) {
             [self navigateToPath:fullPath];
@@ -1619,14 +1699,14 @@ static NSString *FunclerFormatDate(int64_t seconds)
     }
     size_t ownCount = _dirList.count;
     size_t otherCount = other->_dirList.count;
-    FunclerDiffStatus *ownStatus = ownCount > 0 ? calloc(ownCount, sizeof(FunclerDiffStatus)) : NULL;
-    FunclerDiffStatus *otherStatus = otherCount > 0 ? calloc(otherCount, sizeof(FunclerDiffStatus)) : NULL;
+    HyklDiffStatus *ownStatus = ownCount > 0 ? calloc(ownCount, sizeof(HyklDiffStatus)) : NULL;
+    HyklDiffStatus *otherStatus = otherCount > 0 ? calloc(otherCount, sizeof(HyklDiffStatus)) : NULL;
     if ((ownCount > 0 && ownStatus == NULL) || (otherCount > 0 && otherStatus == NULL)) {
         free(ownStatus);
         free(otherStatus);
         return;
     }
-    int rc = funcler_dir_compare(&_dirList, &other->_dirList, ownStatus, otherStatus);
+    int rc = hykl_dir_compare(&_dirList, &other->_dirList, ownStatus, otherStatus);
     if (rc == 0) {
         _diffStatus = ownStatus;
         _diffStatusCount = ownCount;
@@ -1636,47 +1716,47 @@ static NSString *FunclerFormatDate(int64_t seconds)
     free(otherStatus);
 }
 
-- (FunclerDiffStatus)diffStatusForEntry:(const FunclerEntry *)entry
+- (HyklDiffStatus)diffStatusForEntry:(const HyklEntry *)entry
 {
     if (!self.compareEnabled || entry == NULL || _diffStatus == NULL || _dirList.entries == NULL) {
-        return FUNCLER_DIFF_SAME;
+        return HYKL_DIFF_SAME;
     }
     NSInteger index = (NSInteger)(entry - _dirList.entries);
     if (index < 0 || (size_t)index >= _diffStatusCount) {
-        return FUNCLER_DIFF_SAME;
+        return HYKL_DIFF_SAME;
     }
     return _diffStatus[index];
 }
 
-- (NSString *)diffLabelForStatus:(FunclerDiffStatus)status
+- (NSString *)diffLabelForStatus:(HyklDiffStatus)status
 {
     switch (status) {
-        case FUNCLER_DIFF_ONLY_HERE:
+        case HYKL_DIFF_ONLY_HERE:
             return @"ONLY";
-        case FUNCLER_DIFF_NEWER:
+        case HYKL_DIFF_NEWER:
             return @"NEW";
-        case FUNCLER_DIFF_OLDER:
+        case HYKL_DIFF_OLDER:
             return @"OLD";
-        case FUNCLER_DIFF_DIFF_SIZE:
+        case HYKL_DIFF_DIFF_SIZE:
             return @"SIZE";
-        case FUNCLER_DIFF_SAME:
+        case HYKL_DIFF_SAME:
             return @"";
     }
     return @"";
 }
 
-- (NSColor *)diffColorForStatus:(FunclerDiffStatus)status
+- (NSColor *)diffColorForStatus:(HyklDiffStatus)status
 {
     switch (status) {
-        case FUNCLER_DIFF_ONLY_HERE:
+        case HYKL_DIFF_ONLY_HERE:
             return [NSColor systemOrangeColor];
-        case FUNCLER_DIFF_NEWER:
+        case HYKL_DIFF_NEWER:
             return [NSColor systemGreenColor];
-        case FUNCLER_DIFF_OLDER:
+        case HYKL_DIFF_OLDER:
             return [NSColor systemBlueColor];
-        case FUNCLER_DIFF_DIFF_SIZE:
+        case HYKL_DIFF_DIFF_SIZE:
             return [NSColor systemPurpleColor];
-        case FUNCLER_DIFF_SAME:
+        case HYKL_DIFF_SAME:
             return [NSColor labelColor];
     }
     return [NSColor labelColor];
@@ -1710,14 +1790,14 @@ static NSString *FunclerFormatDate(int64_t seconds)
 {
     self.sizeGeneration += 1;
     if (_sizeControl != NULL) {
-        funcler_op_control_cancel(_sizeControl);
+        hykl_op_control_cancel(_sizeControl);
         _sizeControl = NULL;
     }
 }
 
-- (NSDictionary *)cachedSizeForEntry:(const FunclerEntry *)entry name:(NSString *)name
+- (NSDictionary *)cachedSizeForEntry:(const HyklEntry *)entry name:(NSString *)name
 {
-    if (entry == NULL || entry->type != FUNCLER_ENTRY_DIR || name.length == 0) {
+    if (entry == NULL || entry->type != HYKL_ENTRY_DIR || name.length == 0) {
         return nil;
     }
     NSString *fullPath = [self.currentPath stringByAppendingPathComponent:name];
@@ -1738,11 +1818,11 @@ static NSString *FunclerFormatDate(int64_t seconds)
         return;
     }
     [self cancelSizeTask];
-    FunclerOpControl *ctrl = malloc(sizeof(FunclerOpControl));
+    HyklOpControl *ctrl = malloc(sizeof(HyklOpControl));
     if (ctrl == NULL) {
         return;
     }
-    if (funcler_op_control_init(ctrl) != 0) {
+    if (hykl_op_control_init(ctrl) != 0) {
         free(ctrl);
         return;
     }
@@ -1759,7 +1839,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
             uint64_t items = 0;
             uint64_t dirs = 0;
             NSString *fullPath = [basePath stringByAppendingPathComponent:name];
-            int rc = funcler_op_dir_size(fullPath.fileSystemRepresentation, ctrl,
+            int rc = hykl_op_dir_size(fullPath.fileSystemRepresentation, ctrl,
                                          &logical, &disk, &items, &dirs);
             if (rc == -ECANCELED) {
                 break;
@@ -1788,7 +1868,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
             });
         }
         dispatch_async(dispatch_get_main_queue(), ^{
-            funcler_op_control_destroy(ctrl);
+            hykl_op_control_destroy(ctrl);
             free(ctrl);
             PaneViewController *strong = weakSelf;
             if (strong != nil && strong->_sizeControl == ctrl) {
@@ -1809,9 +1889,9 @@ static NSString *FunclerFormatDate(int64_t seconds)
     NSMutableDictionary *mtimes = [NSMutableDictionary dictionary];
     NSUInteger index = rows.firstIndex;
     while (index != NSNotFound) {
-        const FunclerEntry *entry = [self entryForRow:(NSInteger)index];
+        const HyklEntry *entry = [self entryForRow:(NSInteger)index];
         NSString *name = [self nameForEntry:entry];
-        if (entry != NULL && entry->type == FUNCLER_ENTRY_DIR && name.length > 0) {
+        if (entry != NULL && entry->type == HYKL_ENTRY_DIR && name.length > 0) {
             [names addObject:name];
             mtimes[name] = @(entry->mtime_sec);
         }
@@ -1833,9 +1913,9 @@ static NSString *FunclerFormatDate(int64_t seconds)
     NSMutableArray<NSString *> *names = [NSMutableArray array];
     NSMutableDictionary *mtimes = [NSMutableDictionary dictionary];
     for (size_t index = 0; index < _dirList.count; index++) {
-        const FunclerEntry *entry = &_dirList.entries[index];
+        const HyklEntry *entry = &_dirList.entries[index];
         NSString *name = [self nameForEntry:entry];
-        if (entry->type == FUNCLER_ENTRY_DIR && name.length > 0) {
+        if (entry->type == HYKL_ENTRY_DIR && name.length > 0) {
             [names addObject:name];
             mtimes[name] = @(entry->mtime_sec);
         }
@@ -1855,7 +1935,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
         return;
     }
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    NSString *configured = [defaults stringForKey:@"FunclerTerminalApp"];
+    NSString *configured = [defaults stringForKey:@"HyklTerminalApp"];
     configured = [configured stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSArray<NSString *> *arguments = nil;
     if (configured.length > 0) {
@@ -1908,7 +1988,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
     NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:rows.count];
     NSUInteger index = rows.firstIndex;
     while (index != NSNotFound) {
-        const FunclerEntry *entry = [self entryForRow:(NSInteger)index];
+        const HyklEntry *entry = [self entryForRow:(NSInteger)index];
         NSString *name = [self nameForEntry:entry];
         if (name.length > 0) {
             [names addObject:name];
@@ -1927,7 +2007,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
     NSMutableArray<NSString *> *members = [NSMutableArray arrayWithCapacity:rows.count];
     NSUInteger row = rows.firstIndex;
     while (row != NSNotFound) {
-        const FunclerEntry *entry = [self entryForRow:(NSInteger)row];
+        const HyklEntry *entry = [self entryForRow:(NSInteger)row];
         NSString *name = [self nameForEntry:entry];
         if (name.length > 0) {
             NSString *member = self.innerDirectory.length > 0
@@ -1939,11 +2019,62 @@ static NSString *FunclerFormatDate(int64_t seconds)
     return members;
 }
 
+- (NSArray<NSString *> *)transferSelectionPaths
+{
+    return self.isBrowsingArchive ? [self selectedArchiveMembers] : [self actionPaths];
+}
+
+- (NSArray<NSDictionary<NSString *, id> *> *)tabTransferTargets
+{
+    NSMutableArray<NSDictionary<NSString *, id> *> *targets = [NSMutableArray arrayWithCapacity:self.tabs.count];
+    for (HyklPaneTabState *state in self.tabs) {
+        NSString *path = state.archivePath.length > 0 ? state.archivePath : state.path;
+        if (path.length == 0) {
+            continue;
+        }
+        [targets addObject:@{
+            @"title" : [self tabTitleForState:state],
+            @"path" : path,
+            @"readOnly" : @(state.archivePath.length > 0),
+        }];
+    }
+    return targets;
+}
+
+- (void)transferSelectionToDirectory:(NSString *)directory move:(BOOL)move
+{
+    if (directory.length == 0) {
+        return;
+    }
+    if (self.isBrowsingArchive) {
+        if (move) {
+            [self archiveReadOnly];
+            return;
+        }
+        NSArray<NSString *> *members = [self selectedArchiveMembers];
+        if (members.count > 0) {
+            [[FileOpsController sharedController] extractArchiveMembers:members
+                                                             fromArchive:self.archivePath
+                                                             toDirectory:directory];
+        }
+        return;
+    }
+    NSArray<NSString *> *paths = [self actionPaths];
+    if (paths.count == 0) {
+        return;
+    }
+    if (move) {
+        [[FileOpsController sharedController] movePaths:paths toDirectory:directory];
+    } else {
+        [[FileOpsController sharedController] copyPaths:paths toDirectory:directory];
+    }
+}
+
 - (void)extractSelectedArchiveMemberForPreview:(BOOL)preview
 {
     NSInteger row = [self currentRowIndex];
-    const FunclerEntry *entry = [self entryForRow:row];
-    if (!self.isBrowsingArchive || entry == NULL || entry->type == FUNCLER_ENTRY_DIR) {
+    const HyklEntry *entry = [self entryForRow:row];
+    if (!self.isBrowsingArchive || entry == NULL || entry->type == HYKL_ENTRY_DIR) {
         return;
     }
     NSString *name = [self nameForEntry:entry];
@@ -1951,7 +2082,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
         ? [self.innerDirectory stringByAppendingFormat:@"/%@", name] : name;
     NSString *archive = [self.archivePath copy];
     NSString *cacheRoot = [NSTemporaryDirectory() stringByAppendingPathComponent:
-        [NSString stringWithFormat:@"funcler-archive-%d", getpid()]];
+        [NSString stringWithFormat:@"hykl-archive-%d", getpid()]];
     NSString *archiveCache = [cacheRoot stringByAppendingPathComponent:
         [NSString stringWithFormat:@"%016llx", (unsigned long long)archive.hash]];
     NSString *cacheDirectory = [archiveCache stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
@@ -1963,7 +2094,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
                             attributes:nil error:&directoryError];
         char extracted[PATH_MAX * 2];
         int rc = directoryError == nil
-            ? funcler_archive_extract_member(archive.fileSystemRepresentation,
+            ? hykl_archive_extract_member(archive.fileSystemRepresentation,
                                              member.fileSystemRepresentation,
                                              cacheDirectory.fileSystemRepresentation,
                                              NULL, extracted, sizeof(extracted))
@@ -2017,6 +2148,17 @@ static NSString *FunclerFormatDate(int64_t seconds)
     }
     if ([self.delegate respondsToSelector:@selector(paneDidRequestBatchRename:)]) {
         [self.delegate paneDidRequestBatchRename:self];
+    }
+}
+
+- (void)requestTransferPickerForMove:(BOOL)move
+{
+    if (self.isBrowsingArchive && move) {
+        [self archiveReadOnly];
+        return;
+    }
+    if ([self.delegate respondsToSelector:@selector(pane:didRequestTransferPickerForMove:)]) {
+        [self.delegate pane:self didRequestTransferPickerForMove:move];
     }
 }
 
@@ -2128,7 +2270,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
     [window makeFirstResponder:self.tableView];
 }
 
-- (void)funclerTableViewBecameFirstResponder:(NSTableView *)tableView
+- (void)hyklTableViewBecameFirstResponder:(NSTableView *)tableView
 {
     (void)tableView;
     if ([self.delegate respondsToSelector:@selector(paneDidBecomeActive:)]) {
@@ -2137,7 +2279,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
     [self updateStatus];
 }
 
-- (void)funclerTableViewMouseDown:(NSTableView *)tableView
+- (void)hyklTableViewMouseDown:(NSTableView *)tableView
 {
     (void)tableView;
     [self resetPendingPrefix];
@@ -2173,7 +2315,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
     NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithCapacity:rows.count];
     NSUInteger index = rows.firstIndex;
     while (index != NSNotFound) {
-        const FunclerEntry *entry = [self entryForRow:(NSInteger)index];
+        const HyklEntry *entry = [self entryForRow:(NSInteger)index];
         NSString *name = [self nameForEntry:entry];
         if (name.length > 0) {
             [paths addObject:[self.currentPath stringByAppendingPathComponent:name]];
@@ -2413,6 +2555,12 @@ static NSString *FunclerFormatDate(int64_t seconds)
     [self archiveReadOnly];
 }
 
+- (void)showStatusMessage:(NSString *)message
+{
+    self.transientStatus = [message copy];
+    [self updateStatus];
+}
+
 - (void)createFolder
 {
     if (self.isBrowsingArchive) {
@@ -2445,7 +2593,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
         return;
     }
     NSInteger row = [self currentRowIndex];
-    const FunclerEntry *entry = [self entryForRow:row];
+    const HyklEntry *entry = [self entryForRow:row];
     if (entry == NULL) {
         return;
     }
@@ -2560,23 +2708,10 @@ static NSString *FunclerFormatDate(int64_t seconds)
         [other archiveReadOnly];
         return;
     }
-    if (self.isBrowsingArchive) {
-        NSArray<NSString *> *members = [self selectedArchiveMembers];
-        if (other != nil && other.currentPath.length > 0 && members.count > 0) {
-            [[FileOpsController sharedController] extractArchiveMembers:members
-                                                             fromArchive:self.archivePath
-                                                             toDirectory:other.currentPath];
-        }
-        return;
-    }
     if (other == nil || other.currentPath.length == 0) {
         return;
     }
-    NSArray<NSString *> *paths = [self actionPaths];
-    if (paths.count == 0) {
-        return;
-    }
-    [[FileOpsController sharedController] copyPaths:paths toDirectory:other.currentPath];
+    [self transferSelectionToDirectory:other.currentPath move:NO];
 }
 
 - (void)moveSelectedToOtherPane
@@ -2593,11 +2728,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
     if (other == nil || other.currentPath.length == 0) {
         return;
     }
-    NSArray<NSString *> *paths = [self actionPaths];
-    if (paths.count == 0) {
-        return;
-    }
-    [[FileOpsController sharedController] movePaths:paths toDirectory:other.currentPath];
+    [self transferSelectionToDirectory:other.currentPath move:YES];
 }
 
 - (void)copy:(id)sender
@@ -2631,7 +2762,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
 {
     [self.folderSizeCache removeAllObjects];
     [self cancelSizeTask];
-    NSArray<NSString *> *directories = notification.userInfo[FunclerAffectedDirectoriesKey];
+    NSArray<NSString *> *directories = notification.userInfo[HyklAffectedDirectoriesKey];
     if (![directories isKindOfClass:[NSArray class]]) {
         [self.tableView reloadData];
         [self updateCutAppearance];
@@ -2675,7 +2806,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
     [self updateStatus];
 }
 
-- (BOOL)funclerTableView:(NSTableView *)tableView handleKeyDown:(NSEvent *)event
+- (BOOL)hyklTableView:(NSTableView *)tableView handleKeyDown:(NSEvent *)event
 {
     (void)tableView;
     NSEventModifierFlags modifiers = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
@@ -2769,6 +2900,18 @@ static NSString *FunclerFormatDate(int64_t seconds)
             [self toggleCompareWithOtherPane];
             return YES;
         }
+        if (lower == 'p' && shift) {
+            [self pinCurrentDirectory];
+            return YES;
+        }
+        if (lower == 'm' && shift) {
+            [self requestTransferPickerForMove:YES];
+            return YES;
+        }
+        if (lower == 'y' && shift) {
+            [self requestTransferPickerForMove:NO];
+            return YES;
+        }
         if ((keyCode == 36 || keyCode == 76) && !shift) {
             [self openInTerminal];
             return YES;
@@ -2815,7 +2958,35 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
     if (self.pendingPrefix.length > 0) {
         NSString *pending = self.pendingPrefix;
+        if (([pending isEqualToString:@"m"] || [pending isEqualToString:@"y"])
+            && !shift && lower >= '1' && lower <= '9') {
+            BOOL move = [pending isEqualToString:@"m"];
+            NSUInteger slot = (NSUInteger)(lower - '1');
+            [self resetPendingPrefix];
+            [self transferSelectionToPinnedSlot:slot move:move];
+            return YES;
+        }
         if ([pending isEqualToString:@"g"]) {
+            if (!shift && lower >= '1' && lower <= '9') {
+                [self resetPendingPrefix];
+                [self navigateToPinnedSlot:(NSUInteger)(lower - '1')];
+                return YES;
+            }
+            if (!shift && lower == 'p') {
+                [self resetPendingPrefix];
+                [self pinCurrentDirectory];
+                return YES;
+            }
+            if (!shift && lower == 'm') {
+                [self resetPendingPrefix];
+                [self requestTransferPickerForMove:YES];
+                return YES;
+            }
+            if (!shift && lower == 'y') {
+                [self resetPendingPrefix];
+                [self requestTransferPickerForMove:NO];
+                return YES;
+            }
             if (!shift && lower == 's') {
                 [self resetPendingPrefix];
                 [self calculateSelectedFolderSizes];
@@ -2980,7 +3151,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
     }
 
     if (!shift) {
-        if (lower == 'g' || lower == 'y' || lower == 'd' || lower == 'c') {
+        if (lower == 'g' || lower == 'y' || lower == 'd' || lower == 'c' || lower == 'm') {
             self.pendingPrefix = [NSString stringWithCharacters:&lower length:1];
             [self updateStatus];
             return YES;
@@ -3084,7 +3255,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
         return nil;
     }
     NSInteger row = [self currentRowIndex];
-    const FunclerEntry *entry = [self entryForRow:row];
+    const HyklEntry *entry = [self entryForRow:row];
     if (entry == NULL) {
         return nil;
     }

@@ -1,11 +1,11 @@
-# Funcler — Handoff
+# Hykl — Handoff
 
 ## Статус
 
 - **Этап 0 завершён** и зафиксирован коммитом `Stage 0: app skeleton and universal build`:
   Universal Binary (arm64 + x86_64), пустое окно AppKit 1000×650, ad-hoc подпись.
 - **Этап 1 завершён**: ядро VFS на C17 (`getattrlistbulk` + string arena + динамический
-  массив записей), событийный kqueue-вотчер директории и CLI `funcler-test`
+  массив записей), событийный kqueue-вотчер директории и CLI `hykl-test`
   (`selftest` + `bench`).
 - **Этап 2 завершён**: двухпанельный AppKit UI на `PaneViewController`: путь, живой
   фильтр, виртуализированная таблица `Name`/`Size`/`Modified`, статус/ошибки,
@@ -36,7 +36,7 @@
 - Минимальная версия ОС — macOS 12.0, Universal Binary `arm64` + `x86_64`, склейка `lipo`.
 - Без Swift, C++, CMake, `.xcodeproj`, сторонних зависимостей и приватных API.
 - В ядре нет поллинга и таймеров: вотчер блокируется в `kevent()`; пауза файловых
-  операций и отмена в power-модулях — `pthread_cond_wait`/`FunclerOpControl`,
+  операций и отмена в power-модулях — `pthread_cond_wait`/`HyklOpControl`,
   прогресс и батчи троттлятся до ~50 мс через `clock_gettime(CLOCK_MONOTONIC)`.
 - В UI нет `NSTimer`/поллинга: чтение диска, поиск и файловые операции асинхронны в
   GCD-очередях, обновления по событиям файловой системы через GCD vnode source и
@@ -52,14 +52,14 @@
 ├── Makefile                # all (по умолчанию), run, test, clean
 ├── HANDOFF.md
 ├── resources/
-│   └── Info.plist          # метаданные бандла com.funcler.app
+│   └── Info.plist          # метаданные бандла com.hykl.app
 └── src/
     ├── core/               # чистый C17, без UI и ObjC
-    │   ├── vfs.h           # FunclerEntryType, FunclerEntry, FunclerDirList, API VFS
+    │   ├── vfs.h           # HyklEntryType, HyklEntry, HyklDirList, API VFS
     │   ├── vfs.c           # чтение, сортировка и фильтрация директорий
-    │   ├── watcher.h       # непрозрачный FunclerWatcher и API вотчера
+    │   ├── watcher.h       # непрозрачный HyklWatcher и API вотчера
     │   ├── watcher.c       # kqueue EVFILT_VNODE для одной директории
-    │   ├── ops.h           # FunclerConflictAction, FunclerOpProgress/Control, API операций
+    │   ├── ops.h           # HyklConflictAction, HyklOpProgress/Control, API операций
     │   ├── ops.c           # C17: mkdir/rename/copy/move/delete, pause/cancel, прогресс
     │   ├── power.h         # API Stage 4A: dir_size, compare, batch rename, search walk
     │   ├── power.c         # C17: рекурсивные обходы, diff, план/применение rename, поиск
@@ -81,26 +81,26 @@
 ## Команды
 
 ```sh
-make        # собрать build/Funcler.app (Universal Binary + ad-hoc подпись)
-make run    # собрать (если нужно) и открыть build/Funcler.app
-make test   # собрать build/funcler-test (нативная архитектура) и запустить
-            #   ./build/funcler-test selftest
-            #   ./build/funcler-test bench /usr/bin
+make        # собрать build/Hykl.app (Universal Binary + ad-hoc подпись)
+make run    # собрать (если нужно) и открыть build/Hykl.app
+make test   # собрать build/hykl-test (нативная архитектура) и запустить
+            #   ./build/hykl-test selftest
+            #   ./build/hykl-test bench /usr/bin
 make clean  # удалить build/
 ```
 
 Ручной запуск CLI:
 
 ```sh
-./build/funcler-test selftest
-./build/funcler-test bench /usr/bin
-./build/funcler-test bench /path/to/dir
+./build/hykl-test selftest
+./build/hykl-test bench /usr/bin
+./build/hykl-test bench /path/to/dir
 ```
 
 ## Ядро VFS (`src/core/vfs.h`, `src/core/vfs.c`)
 
-- `funcler_core_version()` — возвращает `"0.1.0"`.
-- `funcler_dir_read(path, out_list)` — `open(path, O_RDONLY | O_DIRECTORY)` и цикл
+- `hykl_core_version()` — возвращает `"0.1.0"`.
+- `hykl_dir_read(path, out_list)` — `open(path, O_RDONLY | O_DIRECTORY)` и цикл
   `getattrlistbulk()` с буфером 64 КБ. Запрашиваются
   `ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE | ATTR_CMN_MODTIME |
   ATTR_CMN_FLAGS` и `ATTR_FILE_DATALENGTH`. Каждое поле читается только при
@@ -110,12 +110,12 @@ make clean  # удалить build/
 - Память: имена складываются в единый растущий string arena (с NUL после каждого
   имени), записи — в единый динамический массив; рост геометрический (×2), всего две
   живые аллокации, без аллокации на каждое имя.
-- `funcler_entry_name()` — указатель на имя внутри arena.
-- `funcler_dir_sort(list, key, ascending, dirs_first)` — in-place `qsort_r()`:
-  `FUNCLER_SORT_NAME` (ASCII case-insensitive, затем case-sensitive для
-  детерминированности), `FUNCLER_SORT_SIZE`, `FUNCLER_SORT_MTIME`. При `dirs_first`
+- `hykl_entry_name()` — указатель на имя внутри arena.
+- `hykl_dir_sort(list, key, ascending, dirs_first)` — in-place `qsort_r()`:
+  `HYKL_SORT_NAME` (ASCII case-insensitive, затем case-sensitive для
+  детерминированности), `HYKL_SORT_SIZE`, `HYKL_SORT_MTIME`. При `dirs_first`
   каталоги всегда идут первыми, `ascending` действует на ключ и tie-breaker.
-- `funcler_dir_filter(list, query, show_hidden, out_indices, max_indices)` — линейный
+- `hykl_dir_filter(list, query, show_hidden, out_indices, max_indices)` — линейный
   проход без аллокаций: ASCII case-insensitive подстрока, фильтр скрытых (`.` в начале
   имени или `UF_HIDDEN`), сохраняет текущий порядок списка, возвращает число
   записанных индексов (не более `max_indices`). `query == NULL` даёт 0 совпадений,
@@ -125,24 +125,24 @@ make clean  # удалить build/
 
 ## Вотчер (`src/core/watcher.h`, `src/core/watcher.c`)
 
-- `funcler_watcher_create(path)` — `open(path, O_EVTONLY)` + `kqueue()` +
+- `hykl_watcher_create(path)` — `open(path, O_EVTONLY)` + `kqueue()` +
   `EVFILT_VNODE` с `NOTE_WRITE | NOTE_DELETE | NOTE_RENAME | NOTE_ATTRIB` и
   `EV_ADD | EV_CLEAR`. При ошибке возвращает `NULL` и выставляет `errno`.
-- `funcler_watcher_wait(w, timeout_ms)` — один блокирующий `kevent()`:
+- `hykl_watcher_wait(w, timeout_ms)` — один блокирующий `kevent()`:
   `1` — событие, `0` — таймаут, `-1` — ошибка (`errno`). `timeout_ms < 0` — ждать
   бесконечно, `0` — неблокирующая проверка, `> 0` — таймаут в миллисекундах.
-- `funcler_watcher_destroy(w)` — закрывает дескрипторы и освобождает память.
+- `hykl_watcher_destroy(w)` — закрывает дескрипторы и освобождает память.
 
-## CLI `build/funcler-test`
+## CLI `build/hykl-test`
 
-- `selftest` — создаёт `/tmp/funcler_test_XXXXXX`, проверяет вотчер (таймаут,
-  создание и удаление файла, сброс события `EV_CLEAR`), `funcler_dir_read` (типы,
+- `selftest` — создаёт `/tmp/hykl_test_XXXXXX`, проверяет вотчер (таймаут,
+  создание и удаление файла, сброс события `EV_CLEAR`), `hykl_dir_read` (типы,
   размеры, mtime, скрытые `.dot` и `UF_HIDDEN`), ошибки (`-ENOENT`, `-ENOTDIR`),
   сортировку по всем ключам и направлениям, фильтрацию (регистр, скрытые, пустой
   запрос, `max_indices`), затем `ops`: `mkdir`; `rename` с `EEXIST`; копирование
   файлов/каталогов с подкаталогами и симлинками, `SKIP`/`REPLACE`/`KEEP_BOTH`/`MERGE`,
   `copy`/`copy 2`, same-inode и запрет копирования папки внутрь себя (`-EINVAL`);
-  move (no-op, конфликты, запрет цикла); отмену через `FunclerOpControl` (`-ECANCELED`);
+  move (no-op, конфликты, запрет цикла); отмену через `HyklOpControl` (`-ECANCELED`);
   pause/resume через `pthread_cond_wait`; `delete_recursive` без перехода по симлинкам
   (цель симлинка вне дерева сохраняется); power-модули: `dir_size` без перехода по
   симлинкам и с отменой, все статусы `dir_compare`, режимы batch rename (find/replace,
@@ -156,11 +156,11 @@ make clean  # удалить build/
 
 ## UI (`src/ui/`) — этап 2
 
-- `main.m`: окно `Funcler` 1200×750 (минимальный размер 700×450), горизонтальный
+- `main.m`: окно `Hykl` 1200×750 (минимальный размер 700×450), горизонтальный
   `NSSplitView` (side-by-side) с двумя `PaneViewController`, старт в
   `NSHomeDirectory()`. Активная панель отслеживается по фокусу таблицы/полей:
   подсвечивается рамкой `controlAccentColor`, фоном поля пути и цветом статуса.
-- Меню: `Funcler` (Quit `Cmd+Q`), `File` (New Tab `Cmd+T`, Close Tab/Window
+- Меню: `Hykl` (Quit `Cmd+Q`), `File` (New Tab `Cmd+T`, Close Tab/Window
   `Cmd+W`, New Folder `Cmd+Shift+N`, Rename, Trash, Delete Permanently,
   Copy/Move to Other Pane), `Edit`
   (Undo/Redo/Cut/Copy/Paste/Select All), `View` (Toggle Hidden Files
@@ -181,14 +181,14 @@ make clean  # удалить build/
   `Filter...`, `NSScrollView` + view-based `NSTableView`, нередактируемый статус.
   Колонки: `Name` (иконка каталога/файла через `NSWorkspace iconForFileType:`),
   `Size` (B/KB/MB/GB, `—` для каталогов), `Modified` (`YYYY-MM-DD HH:MM`).
-  Клик по заголовку меняет `sortDescriptors` → `funcler_dir_sort` с
+  Клик по заголовку меняет `sortDescriptors` → `hykl_dir_sort` с
   `dirs_first = true`; ввод в фильтр пересчитывает индексы через
-  `funcler_dir_filter` без повторного чтения с диска. Статус показывает
+  `hykl_dir_filter` без повторного чтения с диска. Статус показывает
   `X items` или `X / Y items` при активном фильтре, либо текст `strerror(errno)`
   (`Permission denied`, `No such file or directory`, ...) при ошибке чтения.
 - Загрузка: `loadGeneration` отбрасывает устаревшие ответы; фоновая GCD-очередь
-  вызывает `funcler_dir_read` + `funcler_dir_sort`, main queue подменяет
-  `FunclerDirList`, пересчитывает фильтр, сохраняет выделение и делает
+  вызывает `hykl_dir_read` + `hykl_dir_sort`, main queue подменяет
+  `HyklDirList`, пересчитывает фильтр, сохраняет выделение и делает
   `reloadData`. Вотчер: при смене пути старый `dispatch_source_t` отменяется,
   создаётся новый на `open(path, O_EVTONLY)` с маской
   `DISPATCH_VNODE_WRITE | DELETE | RENAME | ATTRIB`; событие вызывает `reload`
@@ -196,15 +196,15 @@ make clean  # удалить build/
 
 ## Ядро файловых операций (`src/core/ops.h`, `src/core/ops.c`) — этап 3
 
-- `FunclerConflictAction`: `ASK`, `REPLACE`, `SKIP`, `KEEP_BOTH`, `MERGE`,
-  `CANCEL_ALL`. `FunclerOpProgress` содержит `current_path`, `items_done/total`,
-  `bytes_done/total`, `err_code`. `FunclerOpControl` — `pthread_mutex_t` +
+- `HyklConflictAction`: `ASK`, `REPLACE`, `SKIP`, `KEEP_BOTH`, `MERGE`,
+  `CANCEL_ALL`. `HyklOpProgress` содержит `current_path`, `items_done/total`,
+  `bytes_done/total`, `err_code`. `HyklOpControl` — `pthread_mutex_t` +
   `pthread_cond_t`, `paused`, `cancelled`, `apply_all_action`; функции
   `init/destroy/set_paused/cancel/set_apply_all`.
 - Все операции возвращают `0`, `-ECANCELED` или `-errno`.
-- `funcler_op_mkdir` — `mkdir(..., 0755)`; `funcler_op_rename` —
+- `hykl_op_mkdir` — `mkdir(..., 0755)`; `hykl_op_rename` —
   `renamex_np(src, dst, RENAME_EXCL)` (существующий dst даёт `-EEXIST`).
-- `funcler_op_copy_path`:
+- `hykl_op_copy_path`:
   - копирование каталога внутрь себя/потомка запрещено (`-EINVAL`), проверка через
     `realpath`/best-effort резолв;
   - конфликт определяется через `lstat`; same-inode сразу даёт `KEEP_BOTH` без
@@ -220,18 +220,18 @@ make clean  # удалить build/
     при отмене/ошибке незавершённый dst удаляется;
   - рекурсивный fallback предварительно считает `items_total`/`bytes_total`;
   - `progress_emit` использует `clock_gettime(CLOCK_MONOTONIC)` и не чаще ~50 мс.
-- `funcler_op_move_path`: запрет циклов (`-EINVAL`), no-op при `src == dst` или
+- `hykl_op_move_path`: запрет циклов (`-EINVAL`), no-op при `src == dst` или
   same-inode, попытка `renamex_np(..., RENAME_EXCL)`, разрешение конфликтов на
   `EEXIST`, при `EXDEV` — копирование с последующим удалением источника только после
   полного успеха и без отмены.
-- `funcler_op_delete_recursive`: рекурсивное удаление через `lstat`/`unlink`/`rmdir`
-  без перехода по симлинкам; прогресс и отмена через `FunclerOpControl`.
+- `hykl_op_delete_recursive`: рекурсивное удаление через `lstat`/`unlink`/`rmdir`
+  без перехода по симлинкам; прогресс и отмена через `HyklOpControl`.
 - Пауза реализована блокировкой в `pthread_cond_wait`, без поллинга и таймеров.
 
 ## UI файловых операций (`src/ui/FileOpsController.h/.m`) — этап 3
 
 - `+sharedController`; последовательная очередь
-  `dispatch_queue_create("com.funcler.ops", DISPATCH_QUEUE_SERIAL)` для Copy, Move,
+  `dispatch_queue_create("com.hykl.ops", DISPATCH_QUEUE_SERIAL)` для Copy, Move,
   Trash (`NSFileManager trashItemAtURL:resultingItemURL:error:`), Permanent Delete,
   а также создания каталога и переименования.
 - Плавающая панель прогресса: `NSPanel` со style mask
@@ -242,7 +242,7 @@ make clean  # удалить build/
 - Конфликты запрашиваются с фоновой очереди через
   `dispatch_sync(dispatch_get_main_queue(), ...)` и `NSAlert` с кнопками
   `Replace`/`Merge`, `Skip`, `Keep Both`, `Cancel` и чекбоксом `Apply to all`
-  (`funcler_op_control_set_apply_all`).
+  (`hykl_op_control_set_apply_all`).
 - Ошибки (включая TCC `EACCES`/`EPERM` с подсказкой про Full Disk Access)
   показываются в `NSAlert`; источник при ошибке копирования/перемещения сохраняется.
   `-ECANCELED` не считается ошибкой и не показывает alert.
@@ -250,27 +250,27 @@ make clean  # удалить build/
   Запись — Finder-совместимые `NSURL`; `pasteIntoDirectory:` при неизменённом
   `changeCount` и наличии `cutPaths` делает Move, иначе Copy (в том числе если
   pasteboard изменил другой процесс). `isPathCut:` подсвечивает cut-строки в панелях.
-- Нотификации: `FunclerFileOperationsDidFinishNotification` с
-  `FunclerAffectedDirectoriesKey` (панели перезагружают затронутые каталоги) и
-  `FunclerClipboardStateDidChangeNotification` (обновление cut-подсветки).
+- Нотификации: `HyklFileOperationsDidFinishNotification` с
+  `HyklAffectedDirectoriesKey` (панели перезагружают затронутые каталоги) и
+  `HyklClipboardStateDidChangeNotification` (обновление cut-подсветки).
 
 ## Ядро power-модулей (`src/core/power.h`, `src/core/power.c`) — этап 4A
 
-- `funcler_op_dir_size(path, ctrl, &logical, &disk, &items, &dirs)` — рекурсивный
+- `hykl_op_dir_size(path, ctrl, &logical, &disk, &items, &dirs)` — рекурсивный
   обход `opendir/readdir/lstat` без перехода по симлинкам; `.`/`..` пропускаются,
-  проверки pause/cancel идут через `FunclerOpControl` (`-ECANCELED`). `logical`
+  проверки pause/cancel идут через `HyklOpControl` (`-ECANCELED`). `logical`
   суммирует `st_size` только регулярных файлов, `disk` — `st_blocks * 512` для всех
   не-каталогов, `items` считает не-каталоги (включая симлинки), `dirs` — корень и
   подкаталоги. Нечитаемые вложенные каталоги (`EACCES`/`EPERM`) пропускаются; ошибки
   корня и прочие ошибки возвращаются как `-errno`, `-ENOTDIR` для не-каталога.
-- `funcler_dir_compare(left, right, out_left, out_right)` — сравнение снимков
+- `hykl_dir_compare(left, right, out_left, out_right)` — сравнение снимков
   каталогов за `O((N+M) log(N+M))`: временные массивы индексов сортируются `qsort_r`
   по ASCII case-insensitive имени с точным case-sensitive tie-break, затем списки
   сливаются. Статусы: `SAME`, `ONLY_HERE`, `NEWER`, `OLDER`, `DIFF_SIZE` (размер
   имеет приоритет над mtime; для пары с разным mtime более новый элемент получает
   `NEWER`, а более старый — `OLDER`). Выходные массивы выровнены по `entries`
   соответствующего списка.
-- `funcler_batch_rename_plan(dir, old_names, count, options, out_new_names,
+- `hykl_batch_rename_plan(dir, old_names, count, options, out_new_names,
   out_status)` — строит план по активным UTF-8 именам без обращения к диску для
   генерации: режимы `FIND_REPLACE` (литеральная замена всех вхождений), `REGEX`
   (POSIX ERE `regcomp`/`regexec`, замена первого совпадения, `&` и `\1`..`\9`),
@@ -281,22 +281,22 @@ make clean  # удалить build/
   `UNCHANGED`; дубли новых имён и существующие на диске объекты вне batch (проверка
   `lstat` + inode старых элементов для swap/case-only rename) — `COLLISION`.
   Невалидный regex даёт `-EINVAL`, нехватка памяти — `-ENOMEM`. Освобождение —
-  `funcler_batch_rename_plan_free`.
-- `funcler_batch_rename_apply(dir, old_names, new_names, count, ctrl, cb, ctx)` —
+  `hykl_batch_rename_plan_free`.
+- `hykl_batch_rename_apply(dir, old_names, new_names, count, ctrl, cb, ctx)` —
   двухфазное применение: точные совпадения пропускаются; фаза 1 переносит активные
-  элементы в уникальные `.funcler_tmp_<pid>_<idx>_<attempt>` через
+  элементы в уникальные `.hykl_tmp_<pid>_<idx>_<attempt>` через
   `renamex_np(..., RENAME_EXCL)`, фаза 2 — из temp в финальные имена
   (`renamex_np(..., RENAME_EXCL)`), что поддерживает swap и case-only rename на
   case-insensitive APFS. При ошибке или отмене выполняется rollback уже
-  перемещённых элементов; прогресс отдаётся через `FunclerOpProgressCallback`.
+  перемещённых элементов; прогресс отдаётся через `HyklOpProgressCallback`.
   Возврат: `0`, `-ECANCELED`, `-EINVAL` или `-errno`.
-- `funcler_search_walk(root, query, case_sensitive, include_hidden, ctrl, cb,
+- `hykl_search_walk(root, query, case_sensitive, include_hidden, ctrl, cb,
   ctx)` — рекурсивный `opendir/readdir/lstat` без перехода по симлинкам; проверяет
   подстроку имени (ASCII case-insensitive либо чувствительно к регистру), скрытые
   элементы (`.`/`UF_HIDDEN`) при выключенном `include_hidden` не отдаёт и в скрытые
-  каталоги не заходит. Проверяет cancel/pause через `FunclerOpControl`, пропускает
+  каталоги не заходит. Проверяет cancel/pause через `HyklOpControl`, пропускает
   нечитаемые подкаталоги (`EACCES`/`EPERM`), для каждого совпадения вызывает callback
-  с `FunclerSearchItem` (полный путь, относительный путь, имя, размер, mtime, is_dir).
+  с `HyklSearchItem` (полный путь, относительный путь, имя, размер, mtime, is_dir).
 
 ## UI power-функций (`src/ui/SearchController.*`, `BatchRenameController.*`, `PaneViewController.m`) — этап 4A
 
@@ -314,8 +314,8 @@ make clean  # удалить build/
     поиске query останавливается (`MDQueryStop`) и освобождается (`CFRelease`),
     observer снимается. Скрытые компоненты пути фильтруются при выключенном
     `Include hidden`.
-  - Recursive walk: `funcler_search_walk` в глобальной GCD-очереди, отмена через
-    `FunclerOpControl`; результаты копятся в `SearchWalkState` и сбрасываются на
+  - Recursive walk: `hykl_search_walk` в глобальной GCD-очереди, отмена через
+    `HyklOpControl`; результаты копятся в `SearchWalkState` и сбрасываются на
     main queue батчами с троттлингом ~50 мс по `clock_gettime(CLOCK_MONOTONIC)`,
     без `NSTimer`.
   - Клавиши таблицы: `j`/`↓`, `k`/`↑` — навигация, `Enter` — закрыть панель и
@@ -327,31 +327,31 @@ make clean  # удалить build/
   или Template, `Start` (стартовый номер), `Pad`, popup `Case` (`Keep`/`lowercase`/
   `UPPERCASE`), preview-таблица `Old Name`/`New Name`/`Status`, status label и
   кнопки `Apply`/`Close`. Любое изменение полей/режима/регистра пересчитывает план
-  через `funcler_batch_rename_plan`; `INVALID`/`COLLISION` подсвечиваются красным,
+  через `hykl_batch_rename_plan`; `INVALID`/`COLLISION` подсвечиваются красным,
   `Apply` включён только при отсутствии ошибок и наличии хотя бы одного реального
   изменения. Применение — в фоновой GCD-очереди через
-  `funcler_batch_rename_apply`, ошибки показываются `NSAlert`, успех отправляет
-  `FunclerFileOperationsDidFinishNotification` с `FunclerAffectedDirectoriesKey`
+  `hykl_batch_rename_apply`, ошибки показываются `NSAlert`, успех отправляет
+  `HyklFileOperationsDidFinishNotification` с `HyklAffectedDirectoriesKey`
   для обновления панелей; закрытие во время apply отменяет операцию.
 - `PaneViewController`:
   - Кэш размеров каталогов: ключ — полный путь, значение — `logical`, `disk`,
     `mtime`; сбрасывается при загрузке/перезагрузке/watcher-reload и завершении
     файловых операций. `gs` считает выбранные каталоги, `gS` — все каталоги
     текущей директории; расчёт идёт в глобальной GCD-очереди через
-    `funcler_op_dir_size` с отменой предыдущего `FunclerOpControl` при смене
+    `hykl_op_dir_size` с отменой предыдущего `HyklOpControl` при смене
     каталога/новом расчёте. В колонке `Size` измеренный каталог показывается как
     `~<size>` приглушённым цветом; при курсоре на нём статус добавляет
     `Folder: ~<logical> logical, <disk> on disk`.
   - Сравнение панелей: `gc` / `Cmd+Shift+D` / View → Compare Panes включает или
     выключает overlay одновременно на обеих панелях; вызывается
-    `funcler_dir_compare`, строки получают метки `[ONLY]`, `[NEW]`, `[OLD]`,
+    `hykl_dir_compare`, строки получают метки `[ONLY]`, `[NEW]`, `[OLD]`,
     `[SIZE]`, цвет текста и лёгкую tint-подсветку строки, а статус — сводку
     `Compare: N only, N new, N old, N size`. Diff пересчитывается при загрузке и
     сортировке панелей; `Esc` не выключает сравнение (только сбрасывает Vim-префикс,
     выделение и cut-состояние).
   - Терминал: `gt` / `Cmd+Return` / Tools → Open in Terminal запускает
     `/usr/bin/open` через `NSTask` с argv (без shell). `NSUserDefaults` ключ
-    `FunclerTerminalApp` задаёт приложение; если он не задан и существует
+    `HyklTerminalApp` задаёт приложение; если он не задан и существует
     `/Applications/Alacritty.app`, используется `open -n -a Alacritty --args
     --working-directory <path>`, иначе `open -a Terminal <path>`.
   - Новые методы/делегат: `toggleCompareWithOtherPane`,
@@ -364,25 +364,25 @@ make clean  # удалить build/
 
 ## Архивный VFS (`src/core/archive.h`, `src/core/archive.c`) — этап 4B
 
-- `funcler_archive_is_supported(path)` сравнивает ASCII-регистр расширений
+- `hykl_archive_is_supported(path)` сравнивает ASCII-регистр расширений
   `.zip`, `.tar`, `.tgz`, `.tar.gz`, `.tbz2`, `.tar.bz2`, `.txz`, `.tar.xz`.
-- `funcler_archive_index_read(archive, ctrl, &index)` запускает строго
+- `hykl_archive_index_read(archive, ctrl, &index)` запускает строго
   `/usr/bin/bsdtar -tvf <absolute-archive>` через `posix_spawn` и pipe для stdout;
   оболочка не вызывается, все аргументы передаются отдельно. Парсер verbose
   `ls -l`-формата отделяет 8 полей метаданных от оставшегося имени, сохраняет
   пробелы и обрабатывает последний разделитель ` -> ` у symlink. Типы — FILE/DIR/
   SYMLINK, размер берётся из listing, mtime извлекается best-effort из даты.
   Нормализуются ведущие `./` и завершающий `/`; абсолютные пути и любой сегмент
-  `..` отбрасываются. При отмене `FunclerOpControl` дочерний процесс получает
+  `..` отбрасываются. При отмене `HyklOpControl` дочерний процесс получает
   `SIGTERM`, индекс освобождается, возвращается `-ECANCELED`.
-- `FunclerArchiveIndex` хранит записи и NUL-terminated пути в двух растущих буферах;
-  `funcler_archive_entry_path` возвращает путь, `funcler_archive_index_free`
+- `HyklArchiveIndex` хранит записи и NUL-terminated пути в двух растущих буферах;
+  `hykl_archive_entry_path` возвращает путь, `hykl_archive_index_free`
   освобождает индекс.
-- `funcler_archive_list_dir(index, inner, &list)` выдаёт только непосредственных
-  детей каталога архива в стандартном `FunclerDirList`; промежуточные каталоги
+- `hykl_archive_list_dir(index, inner, &list)` выдаёт только непосредственных
+  детей каталога архива в стандартном `HyklDirList`; промежуточные каталоги
   синтезируются, повторные basename не дублируются. Результат совместим с
-  `funcler_dir_sort` и `funcler_dir_filter`.
-- `funcler_archive_extract_member(archive, member, dst, ctrl, out, cap)` запускает
+  `hykl_dir_sort` и `hykl_dir_filter`.
+- `hykl_archive_extract_member(archive, member, dst, ctrl, out, cap)` запускает
   `/usr/bin/bsdtar -xf <archive> -C <dst> -- <member>` через posix_spawn + pipe.
   Отклоняются абсолютные пути и сегменты `..`; перед запуском проверяются уже
   существующие промежуточные компоненты назначения (symlink/non-directory — отказ)
@@ -392,13 +392,13 @@ make clean  # удалить build/
 ## Архивы и вкладки в UI — этап 4B
 
 - В `PaneViewController` на `l`/`Enter`/двойной клик поддерживаемый архив открывается
-  как виртуальная директория. `FunclerArchiveIndex` загружается асинхронно в GCD,
+  как виртуальная директория. `HyklArchiveIndex` загружается асинхронно в GCD,
   устаревшие ответы отбрасываются `loadGeneration`; watcher направлен на сам файл
   архива. Поле пути показывает `<archive>::/<inner_dir>`. Внутри архива `l`/`Enter`
   входит в папку; `h`/`Backspace`/`Cmd+↑` поднимается выше, из корня возвращает в
   родительский filesystem-каталог и выделяет исходный архив.
 - Quick Look (`Space`) асинхронно извлекает выбранный файл в
-  `NSTemporaryDirectory()/funcler-archive-<pid>/<archive-hash>/<uuid>/...` и передаёт
+  `NSTemporaryDirectory()/hykl-archive-<pid>/<archive-hash>/<uuid>/...` и передаёт
   URL в Quick Look; `Enter` по файлу извлекает и открывает его через `NSWorkspace`.
   Временное дерево чистится при `applicationWillTerminate:`.
 - `Y`/`F5` в архиве отправляет выбранные member paths в последовательную очередь
@@ -419,14 +419,14 @@ make clean  # удалить build/
   `Info.plist` объявляет `public.folder` как Viewer с `LSHandlerRank=Alternate`;
   приложение само не меняет системный `NSFileViewer`.
 - Ручная настройка (не выполняется приложением):
-  `defaults write -g NSFileViewer -string com.funcler.app`.
+  `defaults write -g NSFileViewer -string com.hykl.app`.
   Откат: `defaults delete -g NSFileViewer`.
 
 ## UI (`src/ui/PaneViewController.m`, `src/ui/main.m`) — этап 3
 
 - Таблица поддерживает multi-selection; отмеченные/текущие строки задают набор
   действий. Cut-строки визуально приглушены (`alphaValue = 0.4`).
-- Vim-машина состояний активна только когда `FunclerTableView` — first responder;
+- Vim-машина состояний активна только когда `HyklTableView` — first responder;
   текстовые поля и диалоги получают обычный ввод. Ожидаемый префикс (`g`, `y`, `d`,
   `c`) показывается в статус-баре панели (`[g] 12 items`).
 - `Esc` сбрасывает префикс, очищает выделение и cut-состояние. `copy:`/`cut:`/`paste:`
@@ -479,16 +479,16 @@ make clean  # удалить build/
 
 ## Сборка
 
-- `build/Funcler.app`: `vfs.c`, `watcher.c`, `ops.c`, `power.c`, `archive.c` (C17),
+- `build/Hykl.app`: `vfs.c`, `watcher.c`, `ops.c`, `power.c`, `archive.c` (C17),
   `PaneViewController.m`, `FileOpsController.m`, `SearchController.m`,
   `BatchRenameController.m`, `main.m` (ObjC/ARC) компилируются раздельно под `arm64`
   и `x86_64` с
   `-O2 -Wall -Wextra -Werror -Wno-deprecated-declarations -mmacosx-version-min=12.0`;
   бинарники линкуются с `-framework AppKit -framework Foundation -framework Quartz
   -framework CoreServices`, склеиваются `lipo -create` в
-  `Contents/MacOS/Funcler`, `Info.plist` копируется в `Contents/Info.plist`, в конце
-  `codesign --force --deep --sign - build/Funcler.app`.
-- `build/funcler-test`: `bench_main.c`, `vfs.c`, `watcher.c`, `ops.c`, `power.c`, `archive.c`
+  `Contents/MacOS/Hykl`, `Info.plist` копируется в `Contents/Info.plist`, в конце
+  `codesign --force --deep --sign - build/Hykl.app`.
+- `build/hykl-test`: `bench_main.c`, `vfs.c`, `watcher.c`, `ops.c`, `power.c`, `archive.c`
   собираются в один нативный бинарник без `-arch`.
 
 ## Ограничения текущей реализации
@@ -503,7 +503,7 @@ make clean  # удалить build/
   не-ASCII байты UTF-8 сравниваются как есть.
 - Spotlight-режим поиска зависит от индексации `mdfind`/Spotlight и может не
   показывать ещё не проиндексированные файлы; recursive walk читает диск напрямую.
-- `funcler_op_dir_size` считает жёсткие ссылки как отдельные элементы, а `disk`
+- `hykl_op_dir_size` считает жёсткие ссылки как отдельные элементы, а `disk`
   отражает выделенные блоки (`st_blocks * 512`), что на APFS-клонах/сжатии может
   отличаться от округлённого Finder размера.
 - `gs`/`gS` считают размеры в фоне без прогресса по элементам и отменяются только

@@ -10,22 +10,22 @@
 #include <sys/vnode.h>
 #include <unistd.h>
 
-#define FUNCLER_ATTR_BUF_SIZE (64u * 1024u)
-#define FUNCLER_ENTRIES_INITIAL_CAP 256u
-#define FUNCLER_ARENA_INITIAL_CAP (16u * 1024u)
+#define HYKL_ATTR_BUF_SIZE (64u * 1024u)
+#define HYKL_ENTRIES_INITIAL_CAP 256u
+#define HYKL_ARENA_INITIAL_CAP (16u * 1024u)
 
-const char *funcler_core_version(void)
+const char *hykl_core_version(void)
 {
     return "0.1.0";
 }
 
-static int entries_reserve(FunclerDirList *list, size_t needed)
+static int entries_reserve(HyklDirList *list, size_t needed)
 {
     if (needed <= list->capacity) {
         return 0;
     }
 
-    size_t new_cap = list->capacity > 0 ? list->capacity : FUNCLER_ENTRIES_INITIAL_CAP;
+    size_t new_cap = list->capacity > 0 ? list->capacity : HYKL_ENTRIES_INITIAL_CAP;
     while (new_cap < needed) {
         if (new_cap > SIZE_MAX / 2) {
             new_cap = needed;
@@ -33,11 +33,11 @@ static int entries_reserve(FunclerDirList *list, size_t needed)
         }
         new_cap *= 2;
     }
-    if (new_cap > SIZE_MAX / sizeof(FunclerEntry)) {
+    if (new_cap > SIZE_MAX / sizeof(HyklEntry)) {
         return -ENOMEM;
     }
 
-    FunclerEntry *grown = realloc(list->entries, new_cap * sizeof(FunclerEntry));
+    HyklEntry *grown = realloc(list->entries, new_cap * sizeof(HyklEntry));
     if (grown == NULL) {
         return -ENOMEM;
     }
@@ -46,7 +46,7 @@ static int entries_reserve(FunclerDirList *list, size_t needed)
     return 0;
 }
 
-static int arena_append(FunclerDirList *list, const char *name, size_t len, uint32_t *offset_out)
+static int arena_append(HyklDirList *list, const char *name, size_t len, uint32_t *offset_out)
 {
     /* name_offset is a uint32_t, so the arena may never start a name beyond
        4 GiB even on 64-bit systems. */
@@ -61,7 +61,7 @@ static int arena_append(FunclerDirList *list, const char *name, size_t len, uint
     size_t required = list->arena_used + need;
 
     if (required > list->arena_cap) {
-        size_t new_cap = list->arena_cap > 0 ? list->arena_cap : FUNCLER_ARENA_INITIAL_CAP;
+        size_t new_cap = list->arena_cap > 0 ? list->arena_cap : HYKL_ARENA_INITIAL_CAP;
         while (new_cap < required) {
             if (new_cap > SIZE_MAX / 2) {
                 new_cap = required;
@@ -97,7 +97,7 @@ static int arena_append(FunclerDirList *list, const char *name, size_t len, uint
    returned.fileattr. The attributes are 4-byte aligned and packed in this
    order, so all loads go through memcpy(). */
 static int parse_attr_entry(const uint8_t *entry, const uint8_t *limit,
-                            FunclerEntry *out_entry, uint32_t *out_entry_len,
+                            HyklEntry *out_entry, uint32_t *out_entry_len,
                             const char **out_name, size_t *out_name_len)
 {
     size_t available = (size_t)(limit - entry);
@@ -203,17 +203,17 @@ static int parse_attr_entry(const uint8_t *entry, const uint8_t *limit,
         }
     }
 
-    uint8_t type = (uint8_t)FUNCLER_ENTRY_OTHER;
+    uint8_t type = (uint8_t)HYKL_ENTRY_OTHER;
     if (has_obj_type) {
         if (obj_type == (fsobj_type_t)VREG) {
-            type = (uint8_t)FUNCLER_ENTRY_FILE;
+            type = (uint8_t)HYKL_ENTRY_FILE;
         } else if (obj_type == (fsobj_type_t)VDIR) {
-            type = (uint8_t)FUNCLER_ENTRY_DIR;
+            type = (uint8_t)HYKL_ENTRY_DIR;
         } else if (obj_type == (fsobj_type_t)VLNK) {
-            type = (uint8_t)FUNCLER_ENTRY_SYMLINK;
+            type = (uint8_t)HYKL_ENTRY_SYMLINK;
         }
     }
-    if (type != (uint8_t)FUNCLER_ENTRY_FILE) {
+    if (type != (uint8_t)HYKL_ENTRY_FILE) {
         size = 0;
     }
 
@@ -230,7 +230,7 @@ static int parse_attr_entry(const uint8_t *entry, const uint8_t *limit,
     return 0;
 }
 
-int funcler_dir_read(const char *path, FunclerDirList *out_list)
+int hykl_dir_read(const char *path, HyklDirList *out_list)
 {
     if (path == NULL || out_list == NULL) {
         return -EINVAL;
@@ -249,7 +249,7 @@ int funcler_dir_read(const char *path, FunclerDirList *out_list)
                            ATTR_CMN_MODTIME | ATTR_CMN_FLAGS;
     attr_list.fileattr = ATTR_FILE_DATALENGTH;
 
-    _Alignas(8) uint8_t attr_buf[FUNCLER_ATTR_BUF_SIZE];
+    _Alignas(8) uint8_t attr_buf[HYKL_ATTR_BUF_SIZE];
 
     int result = 0;
     for (;;) {
@@ -270,7 +270,7 @@ int funcler_dir_read(const char *path, FunclerDirList *out_list)
         const uint8_t *buf_end = attr_buf + sizeof(attr_buf);
 
         for (int i = 0; i < count; i++) {
-            FunclerEntry entry;
+            HyklEntry entry;
             uint32_t entry_len = 0;
             const char *name = NULL;
             size_t name_len = 0;
@@ -308,13 +308,13 @@ int funcler_dir_read(const char *path, FunclerDirList *out_list)
 
     close(fd);
     if (result != 0) {
-        funcler_dir_free(out_list);
+        hykl_dir_free(out_list);
         return result;
     }
     return 0;
 }
 
-void funcler_dir_free(FunclerDirList *list)
+void hykl_dir_free(HyklDirList *list)
 {
     if (list == NULL) {
         return;
@@ -324,7 +324,7 @@ void funcler_dir_free(FunclerDirList *list)
     memset(list, 0, sizeof(*list));
 }
 
-const char *funcler_entry_name(const FunclerDirList *list, const FunclerEntry *e)
+const char *hykl_entry_name(const HyklDirList *list, const HyklEntry *e)
 {
     if (list == NULL || e == NULL || list->arena == NULL) {
         return NULL;
@@ -376,8 +376,8 @@ static int compare_names_cs(const char *a, size_t a_len, const char *b, size_t b
 }
 
 typedef struct {
-    const FunclerDirList *list;
-    FunclerSortKey key;
+    const HyklDirList *list;
+    HyklSortKey key;
     bool ascending;
     bool dirs_first;
 } SortContext;
@@ -385,24 +385,24 @@ typedef struct {
 /* Darwin qsort_r() passes the context first. */
 static int entry_compare(void *ctx_ptr, const void *a_ptr, const void *b_ptr)
 {
-    const FunclerEntry *a = a_ptr;
-    const FunclerEntry *b = b_ptr;
+    const HyklEntry *a = a_ptr;
+    const HyklEntry *b = b_ptr;
     const SortContext *ctx = ctx_ptr;
 
     if (ctx->dirs_first) {
-        bool a_is_dir = a->type == (uint8_t)FUNCLER_ENTRY_DIR;
-        bool b_is_dir = b->type == (uint8_t)FUNCLER_ENTRY_DIR;
+        bool a_is_dir = a->type == (uint8_t)HYKL_ENTRY_DIR;
+        bool b_is_dir = b->type == (uint8_t)HYKL_ENTRY_DIR;
         if (a_is_dir != b_is_dir) {
             return a_is_dir ? -1 : 1;
         }
     }
 
     int cmp = 0;
-    if (ctx->key == FUNCLER_SORT_SIZE) {
+    if (ctx->key == HYKL_SORT_SIZE) {
         if (a->size != b->size) {
             cmp = a->size < b->size ? -1 : 1;
         }
-    } else if (ctx->key == FUNCLER_SORT_MTIME) {
+    } else if (ctx->key == HYKL_SORT_MTIME) {
         if (a->mtime_sec != b->mtime_sec) {
             cmp = a->mtime_sec < b->mtime_sec ? -1 : 1;
         }
@@ -425,13 +425,13 @@ static int entry_compare(void *ctx_ptr, const void *a_ptr, const void *b_ptr)
     return cmp;
 }
 
-void funcler_dir_sort(FunclerDirList *list, FunclerSortKey key, bool ascending, bool dirs_first)
+void hykl_dir_sort(HyklDirList *list, HyklSortKey key, bool ascending, bool dirs_first)
 {
     if (list == NULL || list->entries == NULL || list->count < 2) {
         return;
     }
-    if (key != FUNCLER_SORT_SIZE && key != FUNCLER_SORT_MTIME) {
-        key = FUNCLER_SORT_NAME;
+    if (key != HYKL_SORT_SIZE && key != HYKL_SORT_MTIME) {
+        key = HYKL_SORT_NAME;
     }
 
     SortContext ctx;
@@ -440,7 +440,7 @@ void funcler_dir_sort(FunclerDirList *list, FunclerSortKey key, bool ascending, 
     ctx.ascending = ascending;
     ctx.dirs_first = dirs_first;
 
-    qsort_r(list->entries, list->count, sizeof(FunclerEntry), &ctx, entry_compare);
+    qsort_r(list->entries, list->count, sizeof(HyklEntry), &ctx, entry_compare);
 }
 
 static bool name_contains_ci(const char *name, size_t name_len, const char *needle, size_t needle_len)
@@ -470,7 +470,7 @@ static bool name_contains_ci(const char *name, size_t name_len, const char *need
     return false;
 }
 
-size_t funcler_dir_filter(const FunclerDirList *list, const char *query, bool show_hidden,
+size_t hykl_dir_filter(const HyklDirList *list, const char *query, bool show_hidden,
                           uint32_t *out_indices, size_t max_indices)
 {
     if (list == NULL || list->entries == NULL || list->arena == NULL ||
@@ -481,7 +481,7 @@ size_t funcler_dir_filter(const FunclerDirList *list, const char *query, bool sh
     size_t needle_len = strlen(query);
     size_t written = 0;
     for (size_t i = 0; i < list->count && written < max_indices; i++) {
-        const FunclerEntry *e = &list->entries[i];
+        const HyklEntry *e = &list->entries[i];
         if (!show_hidden && e->is_hidden != 0) {
             continue;
         }

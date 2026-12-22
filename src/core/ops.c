@@ -11,7 +11,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define FUNCLER_PROGRESS_INTERVAL_NS 50000000ULL
+#define HYKL_PROGRESS_INTERVAL_NS 50000000ULL
 
 typedef struct {
     uint64_t items;
@@ -19,9 +19,9 @@ typedef struct {
 } TreeCount;
 
 typedef struct {
-    FunclerOpControl *ctrl;
-    FunclerOpProgressCallback progress_cb;
-    FunclerOpConflictCallback conflict_cb;
+    HyklOpControl *ctrl;
+    HyklOpProgressCallback progress_cb;
+    HyklOpConflictCallback conflict_cb;
     void *user_ctx;
     uint64_t items_done;
     uint64_t items_total;
@@ -111,12 +111,12 @@ static void progress_emit(OpContext *ctx, bool force)
         return;
     }
     uint64_t now = monotonic_ns();
-    if (!force && ctx->has_emitted && now - ctx->last_emit_ns < FUNCLER_PROGRESS_INTERVAL_NS) {
+    if (!force && ctx->has_emitted && now - ctx->last_emit_ns < HYKL_PROGRESS_INTERVAL_NS) {
         return;
     }
     ctx->last_emit_ns = now;
     ctx->has_emitted = true;
-    FunclerOpProgress progress;
+    HyklOpProgress progress;
     progress.current_path = ctx->current_path != NULL ? ctx->current_path : "";
     progress.items_done = ctx->items_done;
     progress.items_total = ctx->items_total;
@@ -126,7 +126,7 @@ static void progress_emit(OpContext *ctx, bool force)
     ctx->progress_cb(&progress, ctx->user_ctx);
 }
 
-static int control_wait(FunclerOpControl *ctrl)
+static int control_wait(HyklOpControl *ctrl)
 {
     if (ctrl == NULL) {
         return 0;
@@ -147,18 +147,18 @@ static int control_wait(FunclerOpControl *ctrl)
     return cancelled ? -ECANCELED : 0;
 }
 
-static FunclerConflictAction control_apply_all(FunclerOpControl *ctrl)
+static HyklConflictAction control_apply_all(HyklOpControl *ctrl)
 {
     if (ctrl == NULL) {
-        return FUNCLER_CONFLICT_ASK;
+        return HYKL_CONFLICT_ASK;
     }
     pthread_mutex_lock(&ctrl->mutex);
-    FunclerConflictAction action = ctrl->apply_all_action;
+    HyklConflictAction action = ctrl->apply_all_action;
     pthread_mutex_unlock(&ctrl->mutex);
     return action;
 }
 
-int funcler_op_control_init(FunclerOpControl *ctrl)
+int hykl_op_control_init(HyklOpControl *ctrl)
 {
     if (ctrl == NULL) {
         return -EINVAL;
@@ -175,11 +175,11 @@ int funcler_op_control_init(FunclerOpControl *ctrl)
     }
     ctrl->paused = false;
     ctrl->cancelled = false;
-    ctrl->apply_all_action = FUNCLER_CONFLICT_ASK;
+    ctrl->apply_all_action = HYKL_CONFLICT_ASK;
     return 0;
 }
 
-void funcler_op_control_destroy(FunclerOpControl *ctrl)
+void hykl_op_control_destroy(HyklOpControl *ctrl)
 {
     if (ctrl == NULL) {
         return;
@@ -188,7 +188,7 @@ void funcler_op_control_destroy(FunclerOpControl *ctrl)
     pthread_mutex_destroy(&ctrl->mutex);
 }
 
-void funcler_op_control_set_paused(FunclerOpControl *ctrl, bool paused)
+void hykl_op_control_set_paused(HyklOpControl *ctrl, bool paused)
 {
     if (ctrl == NULL) {
         return;
@@ -201,7 +201,7 @@ void funcler_op_control_set_paused(FunclerOpControl *ctrl, bool paused)
     pthread_mutex_unlock(&ctrl->mutex);
 }
 
-void funcler_op_control_cancel(FunclerOpControl *ctrl)
+void hykl_op_control_cancel(HyklOpControl *ctrl)
 {
     if (ctrl == NULL) {
         return;
@@ -213,7 +213,7 @@ void funcler_op_control_cancel(FunclerOpControl *ctrl)
     pthread_mutex_unlock(&ctrl->mutex);
 }
 
-void funcler_op_control_set_apply_all(FunclerOpControl *ctrl, FunclerConflictAction action)
+void hykl_op_control_set_apply_all(HyklOpControl *ctrl, HyklConflictAction action)
 {
     if (ctrl == NULL) {
         return;
@@ -223,7 +223,7 @@ void funcler_op_control_set_apply_all(FunclerOpControl *ctrl, FunclerConflictAct
     pthread_mutex_unlock(&ctrl->mutex);
 }
 
-int funcler_op_mkdir(const char *path)
+int hykl_op_mkdir(const char *path)
 {
     if (path == NULL || path[0] == '\0') {
         return -EINVAL;
@@ -234,7 +234,7 @@ int funcler_op_mkdir(const char *path)
     return 0;
 }
 
-int funcler_op_rename(const char *src, const char *dst)
+int hykl_op_rename(const char *src, const char *dst)
 {
     if (src == NULL || dst == NULL || src[0] == '\0' || dst[0] == '\0') {
         return -EINVAL;
@@ -698,36 +698,36 @@ static char *make_keep_both_path(const char *dst_full, bool is_dir)
 }
 
 static int resolve_conflict(OpContext *ctx, const char *src, const char *dst, bool is_dir,
-                            FunclerConflictAction *out_action)
+                            HyklConflictAction *out_action)
 {
-    FunclerConflictAction action = control_apply_all(ctx->ctrl);
-    if (action == FUNCLER_CONFLICT_ASK) {
+    HyklConflictAction action = control_apply_all(ctx->ctrl);
+    if (action == HYKL_CONFLICT_ASK) {
         if (ctx->conflict_cb == NULL) {
             return -EEXIST;
         }
         action = ctx->conflict_cb(src, dst, is_dir, ctx->user_ctx);
     }
-    if (action == FUNCLER_CONFLICT_ASK) {
+    if (action == HYKL_CONFLICT_ASK) {
         return -EEXIST;
     }
-    if (action == FUNCLER_CONFLICT_CANCEL_ALL) {
+    if (action == HYKL_CONFLICT_CANCEL_ALL) {
         *out_action = action;
         return 0;
     }
     if (is_dir) {
-        if (action == FUNCLER_CONFLICT_REPLACE) {
-            action = FUNCLER_CONFLICT_MERGE;
+        if (action == HYKL_CONFLICT_REPLACE) {
+            action = HYKL_CONFLICT_MERGE;
         }
-        if (action != FUNCLER_CONFLICT_MERGE && action != FUNCLER_CONFLICT_SKIP
-            && action != FUNCLER_CONFLICT_KEEP_BOTH) {
+        if (action != HYKL_CONFLICT_MERGE && action != HYKL_CONFLICT_SKIP
+            && action != HYKL_CONFLICT_KEEP_BOTH) {
             return -EINVAL;
         }
     } else {
-        if (action == FUNCLER_CONFLICT_MERGE) {
-            action = FUNCLER_CONFLICT_REPLACE;
+        if (action == HYKL_CONFLICT_MERGE) {
+            action = HYKL_CONFLICT_REPLACE;
         }
-        if (action != FUNCLER_CONFLICT_REPLACE && action != FUNCLER_CONFLICT_SKIP
-            && action != FUNCLER_CONFLICT_KEEP_BOTH) {
+        if (action != HYKL_CONFLICT_REPLACE && action != HYKL_CONFLICT_SKIP
+            && action != HYKL_CONFLICT_KEEP_BOTH) {
             return -EINVAL;
         }
     }
@@ -739,20 +739,20 @@ static void cancel_operation(OpContext *ctx)
 {
     ctx->cancelled = true;
     if (ctx->ctrl != NULL) {
-        funcler_op_control_cancel(ctx->ctrl);
+        hykl_op_control_cancel(ctx->ctrl);
     }
 }
 
 static int merge_tree(OpContext *ctx, const char *src, const char *dst, const struct stat *st);
 
 static int apply_child_action(OpContext *ctx, const char *src, const char *dst,
-                              const struct stat *st, FunclerConflictAction action)
+                              const struct stat *st, HyklConflictAction action)
 {
     bool is_dir = S_ISDIR(st->st_mode);
     switch (action) {
-        case FUNCLER_CONFLICT_SKIP:
+        case HYKL_CONFLICT_SKIP:
             return add_skipped_subtree(ctx, src, st);
-        case FUNCLER_CONFLICT_KEEP_BOTH: {
+        case HYKL_CONFLICT_KEEP_BOTH: {
             char *new_dst = make_keep_both_path(dst, is_dir);
             if (new_dst == NULL) {
                 return -ENOMEM;
@@ -761,7 +761,7 @@ static int apply_child_action(OpContext *ctx, const char *src, const char *dst,
             free(new_dst);
             return rc;
         }
-        case FUNCLER_CONFLICT_REPLACE: {
+        case HYKL_CONFLICT_REPLACE: {
             struct stat dst_st;
             if (lstat(dst, &dst_st) == 0) {
                 int rm = S_ISDIR(dst_st.st_mode) ? delete_tree_raw(dst) : (unlink(dst) != 0 ? -errno : 0);
@@ -773,9 +773,9 @@ static int apply_child_action(OpContext *ctx, const char *src, const char *dst,
             }
             return copy_tree_new(ctx, src, dst, st, NULL);
         }
-        case FUNCLER_CONFLICT_MERGE: {
+        case HYKL_CONFLICT_MERGE: {
             if (!is_dir) {
-                return apply_child_action(ctx, src, dst, st, FUNCLER_CONFLICT_REPLACE);
+                return apply_child_action(ctx, src, dst, st, HYKL_CONFLICT_REPLACE);
             }
             struct stat dst_st;
             if (lstat(dst, &dst_st) == 0 && S_ISDIR(dst_st.st_mode)) {
@@ -791,10 +791,10 @@ static int apply_child_action(OpContext *ctx, const char *src, const char *dst,
             }
             return copy_tree_new(ctx, src, dst, st, NULL);
         }
-        case FUNCLER_CONFLICT_CANCEL_ALL:
+        case HYKL_CONFLICT_CANCEL_ALL:
             cancel_operation(ctx);
             return -ECANCELED;
-        case FUNCLER_CONFLICT_ASK:
+        case HYKL_CONFLICT_ASK:
         default:
             return -EINVAL;
     }
@@ -811,16 +811,16 @@ static int copy_child_existing(OpContext *ctx, const char *src, const char *dst,
         }
         return copy_tree_new(ctx, src, dst, st, NULL);
     }
-    FunclerConflictAction action;
+    HyklConflictAction action;
     if (same_inode(st, &dst_st)) {
-        action = FUNCLER_CONFLICT_KEEP_BOTH;
+        action = HYKL_CONFLICT_KEEP_BOTH;
     } else {
         int rc = resolve_conflict(ctx, src, dst, is_dir, &action);
         if (rc != 0) {
             return rc;
         }
     }
-    if (action == FUNCLER_CONFLICT_CANCEL_ALL) {
+    if (action == HYKL_CONFLICT_CANCEL_ALL) {
         cancel_operation(ctx);
         return -ECANCELED;
     }
@@ -896,9 +896,9 @@ static int merge_tree(OpContext *ctx, const char *src, const char *dst, const st
 
 static int resolve_top_destination(OpContext *ctx, const char *src, const char *dst,
                                    const struct stat *src_st, bool pre_resolved,
-                                   FunclerConflictAction forced_action,
+                                   HyklConflictAction forced_action,
                                    char **out_dst, bool *out_exists,
-                                   FunclerConflictAction *out_action)
+                                   HyklConflictAction *out_action)
 {
     bool is_dir = S_ISDIR(src_st->st_mode);
     struct stat dst_st;
@@ -911,12 +911,12 @@ static int resolve_top_destination(OpContext *ctx, const char *src, const char *
             return -ENOMEM;
         }
         *out_exists = false;
-        *out_action = FUNCLER_CONFLICT_ASK;
+        *out_action = HYKL_CONFLICT_ASK;
         return 0;
     }
-    FunclerConflictAction action;
+    HyklConflictAction action;
     if (same_inode(src_st, &dst_st)) {
-        action = FUNCLER_CONFLICT_KEEP_BOTH;
+        action = HYKL_CONFLICT_KEEP_BOTH;
     } else if (pre_resolved) {
         action = forced_action;
     } else {
@@ -925,11 +925,11 @@ static int resolve_top_destination(OpContext *ctx, const char *src, const char *
             return rc;
         }
     }
-    if (action == FUNCLER_CONFLICT_CANCEL_ALL) {
+    if (action == HYKL_CONFLICT_CANCEL_ALL) {
         cancel_operation(ctx);
         return -ECANCELED;
     }
-    if (action == FUNCLER_CONFLICT_SKIP) {
+    if (action == HYKL_CONFLICT_SKIP) {
         *out_dst = dup_string(dst);
         if (*out_dst == NULL) {
             return -ENOMEM;
@@ -938,7 +938,7 @@ static int resolve_top_destination(OpContext *ctx, const char *src, const char *
         *out_action = action;
         return 0;
     }
-    if (action == FUNCLER_CONFLICT_KEEP_BOTH) {
+    if (action == HYKL_CONFLICT_KEEP_BOTH) {
         char *unique = make_keep_both_path(dst, is_dir);
         if (unique == NULL) {
             return -ENOMEM;
@@ -948,11 +948,11 @@ static int resolve_top_destination(OpContext *ctx, const char *src, const char *
         *out_action = action;
         return 0;
     }
-    if (action == FUNCLER_CONFLICT_REPLACE || action == FUNCLER_CONFLICT_MERGE) {
+    if (action == HYKL_CONFLICT_REPLACE || action == HYKL_CONFLICT_MERGE) {
         if (is_dir) {
-            action = FUNCLER_CONFLICT_MERGE;
+            action = HYKL_CONFLICT_MERGE;
         } else {
-            action = FUNCLER_CONFLICT_REPLACE;
+            action = HYKL_CONFLICT_REPLACE;
         }
         *out_dst = dup_string(dst);
         if (*out_dst == NULL) {
@@ -967,21 +967,21 @@ static int resolve_top_destination(OpContext *ctx, const char *src, const char *
 
 static int copy_item_top(OpContext *ctx, const char *src, const char *dst,
                          const struct stat *src_st, bool pre_resolved,
-                         FunclerConflictAction forced_action, bool force_recursive)
+                         HyklConflictAction forced_action, bool force_recursive)
 {
     bool is_dir = S_ISDIR(src_st->st_mode);
-    if (pre_resolved && forced_action == FUNCLER_CONFLICT_SKIP) {
+    if (pre_resolved && forced_action == HYKL_CONFLICT_SKIP) {
         return 0;
     }
     char *final_dst = NULL;
     bool dst_exists = false;
-    FunclerConflictAction action = FUNCLER_CONFLICT_ASK;
+    HyklConflictAction action = HYKL_CONFLICT_ASK;
     int rc = resolve_top_destination(ctx, src, dst, src_st, pre_resolved, forced_action,
                                      &final_dst, &dst_exists, &action);
     if (rc != 0) {
         return rc;
     }
-    if (action == FUNCLER_CONFLICT_SKIP && dst_exists) {
+    if (action == HYKL_CONFLICT_SKIP && dst_exists) {
         if (!pre_resolved) {
             rc = add_skipped_subtree(ctx, src, src_st);
         }
@@ -989,7 +989,7 @@ static int copy_item_top(OpContext *ctx, const char *src, const char *dst,
         return rc;
     }
     if (dst_exists) {
-        if (action == FUNCLER_CONFLICT_MERGE && is_dir) {
+        if (action == HYKL_CONFLICT_MERGE && is_dir) {
             rc = prepare_totals(ctx, src, src_st);
             if (rc == 0) {
                 struct stat dst_st;
@@ -1059,9 +1059,9 @@ static int copy_item_top(OpContext *ctx, const char *src, const char *dst,
     return rc;
 }
 
-int funcler_op_copy_path(const char *src, const char *dst_dir, FunclerOpControl *ctrl,
-                         FunclerOpProgressCallback progress_cb,
-                         FunclerOpConflictCallback conflict_cb, void *ctx)
+int hykl_op_copy_path(const char *src, const char *dst_dir, HyklOpControl *ctrl,
+                         HyklOpProgressCallback progress_cb,
+                         HyklOpConflictCallback conflict_cb, void *ctx)
 {
     if (src == NULL || dst_dir == NULL || src[0] == '\0' || dst_dir[0] == '\0') {
         return -EINVAL;
@@ -1091,7 +1091,7 @@ int funcler_op_copy_path(const char *src, const char *dst_dir, FunclerOpControl 
     op.current_path = src;
     int rc = control_wait(ctrl);
     if (rc == 0) {
-        rc = copy_item_top(&op, src, dst, &src_st, false, FUNCLER_CONFLICT_ASK, false);
+        rc = copy_item_top(&op, src, dst, &src_st, false, HYKL_CONFLICT_ASK, false);
     } else if (rc == -ECANCELED) {
         op.cancelled = true;
     }
@@ -1190,8 +1190,8 @@ static int delete_tree_ctx(OpContext *ctx, const char *path, bool track)
     return 0;
 }
 
-int funcler_op_delete_recursive(const char *path, FunclerOpControl *ctrl,
-                                FunclerOpProgressCallback progress_cb, void *ctx)
+int hykl_op_delete_recursive(const char *path, HyklOpControl *ctrl,
+                                HyklOpProgressCallback progress_cb, void *ctx)
 {
     if (path == NULL || path[0] == '\0') {
         return -EINVAL;
@@ -1243,9 +1243,9 @@ static int move_after_copy(OpContext *ctx, const char *src)
     return 0;
 }
 
-int funcler_op_move_path(const char *src, const char *dst_dir, FunclerOpControl *ctrl,
-                         FunclerOpProgressCallback progress_cb,
-                         FunclerOpConflictCallback conflict_cb, void *ctx)
+int hykl_op_move_path(const char *src, const char *dst_dir, HyklOpControl *ctrl,
+                         HyklOpProgressCallback progress_cb,
+                         HyklOpConflictCallback conflict_cb, void *ctx)
 {
     if (src == NULL || dst_dir == NULL || src[0] == '\0' || dst_dir[0] == '\0') {
         return -EINVAL;
@@ -1305,7 +1305,7 @@ int funcler_op_move_path(const char *src, const char *dst_dir, FunclerOpControl 
     int rename_err = errno;
 
     if (rename_err == EXDEV) {
-        rc = copy_item_top(&op, src, dst, &src_st, false, FUNCLER_CONFLICT_ASK, false);
+        rc = copy_item_top(&op, src, dst, &src_st, false, HYKL_CONFLICT_ASK, false);
         if (rc == 0) {
             rc = move_after_copy(&op, src);
         }
@@ -1318,7 +1318,7 @@ int funcler_op_move_path(const char *src, const char *dst_dir, FunclerOpControl 
     }
 
     bool is_dir = S_ISDIR(src_st.st_mode);
-    FunclerConflictAction action;
+    HyklConflictAction action;
     if (lstat(dst, &dst_st) == 0 && same_inode(&src_st, &dst_st)) {
         free(dst);
         return 0;
@@ -1328,16 +1328,16 @@ int funcler_op_move_path(const char *src, const char *dst_dir, FunclerOpControl 
         free(dst);
         return rc;
     }
-    if (action == FUNCLER_CONFLICT_CANCEL_ALL) {
+    if (action == HYKL_CONFLICT_CANCEL_ALL) {
         cancel_operation(&op);
         free(dst);
         return -ECANCELED;
     }
-    if (action == FUNCLER_CONFLICT_SKIP) {
+    if (action == HYKL_CONFLICT_SKIP) {
         free(dst);
         return 0;
     }
-    if (action == FUNCLER_CONFLICT_KEEP_BOTH) {
+    if (action == HYKL_CONFLICT_KEEP_BOTH) {
         char *target = make_keep_both_path(dst, is_dir);
         if (target == NULL) {
             free(dst);
@@ -1358,7 +1358,7 @@ int funcler_op_move_path(const char *src, const char *dst_dir, FunclerOpControl 
         }
         int keep_err = errno;
         if (keep_err == EXDEV) {
-            rc = copy_item_top(&op, src, target, &src_st, false, FUNCLER_CONFLICT_ASK, false);
+            rc = copy_item_top(&op, src, target, &src_st, false, HYKL_CONFLICT_ASK, false);
             if (rc == 0) {
                 rc = move_after_copy(&op, src);
             }
@@ -1370,8 +1370,8 @@ int funcler_op_move_path(const char *src, const char *dst_dir, FunclerOpControl 
         free(dst);
         return -keep_err;
     }
-    if (action == FUNCLER_CONFLICT_MERGE && is_dir) {
-        rc = copy_item_top(&op, src, dst, &src_st, true, FUNCLER_CONFLICT_MERGE, true);
+    if (action == HYKL_CONFLICT_MERGE && is_dir) {
+        rc = copy_item_top(&op, src, dst, &src_st, true, HYKL_CONFLICT_MERGE, true);
         if (rc == 0) {
             rc = move_after_copy(&op, src);
         }
@@ -1404,7 +1404,7 @@ int funcler_op_move_path(const char *src, const char *dst_dir, FunclerOpControl 
     }
     int replace_err = errno;
     if (replace_err == EXDEV) {
-        rc = copy_item_top(&op, src, dst, &src_st, false, FUNCLER_CONFLICT_ASK, true);
+        rc = copy_item_top(&op, src, dst, &src_st, false, HYKL_CONFLICT_ASK, true);
         if (rc == 0) {
             rc = move_after_copy(&op, src);
         }
@@ -1412,7 +1412,7 @@ int funcler_op_move_path(const char *src, const char *dst_dir, FunclerOpControl 
         return rc;
     }
     if (replace_err == EEXIST) {
-        rc = copy_item_top(&op, src, dst, &src_st, false, FUNCLER_CONFLICT_ASK, true);
+        rc = copy_item_top(&op, src, dst, &src_st, false, HYKL_CONFLICT_ASK, true);
         if (rc == 0) {
             rc = move_after_copy(&op, src);
         }

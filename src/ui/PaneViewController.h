@@ -14,6 +14,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)paneDidRequestSearch:(PaneViewController *)pane;
 - (void)paneDidRequestBatchRename:(PaneViewController *)pane;
 - (void)paneDidRequestCloseWindow:(PaneViewController *)pane;
+- (void)pane:(PaneViewController *)pane didRequestTransferPickerForMove:(BOOL)move;
+- (void)pane:(PaneViewController *)pane didNavigateToPath:(NSString *)path;
 - (void)pane:(PaneViewController *)pane didRequestArchivePreviewURL:(NSURL *)url;
 @end
 
@@ -64,6 +66,11 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)selectPreviousTab;
 - (void)quickLookSelectedItem;
 - (void)showArchiveReadOnlyStatus;
+- (void)showStatusMessage:(NSString *)message;
+- (void)navigateToPinnedSlot:(NSUInteger)slot;
+- (NSArray<NSString *> *)transferSelectionPaths;
+- (NSArray<NSDictionary<NSString *, id> *> *)tabTransferTargets;
+- (void)transferSelectionToDirectory:(NSString *)directory move:(BOOL)move;
 
 @end
 

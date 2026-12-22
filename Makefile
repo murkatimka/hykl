@@ -1,170 +1,99 @@
-# Hykl build: C17 core (VFS, kqueue watcher, operations and archive VFS),
-# Objective-C/ARC AppKit UI,
-# native CLI test/benchmark. Produces a universal (arm64 + x86_64) ad-hoc
-# signed build/Hykl.app and a native build/hykl-test.
+# Hykl build: C17 core (VFS, kqueue watcher, operations, archive VFS),
+# Objective-C/ARC AppKit UI, native CLI test/benchmark.
+# Produces universal (arm64 + x86_64) ad-hoc signed build/Hykl.app
+# and native build/hykl-test.
 
-APP_NAME := Hykl
-APP_BUNDLE := build/$(APP_NAME).app
+APP_NAME     := Hykl
+APP_BUNDLE   := build/$(APP_NAME).app
 CONTENTS_DIR := $(APP_BUNDLE)/Contents
-MACOS_BIN := $(CONTENTS_DIR)/MacOS/$(APP_NAME)
-PLIST_DEST := $(CONTENTS_DIR)/Info.plist
-SIGN_STAMP := build/.codesign.stamp
+MACOS_BIN    := $(CONTENTS_DIR)/MacOS/$(APP_NAME)
+PLIST_DEST   := $(CONTENTS_DIR)/Info.plist
+SIGN_STAMP   := build/.codesign.stamp
+TEST_BIN     := build/hykl-test
 
-CC := clang
-LIPO := lipo
+CC       := clang
+LIPO     := lipo
 CODESIGN := codesign
 
 MACOS_MIN := 12.0
+ARCHS     := arm64 x86_64
 
-CFLAGS := -std=c17 -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations -mmacosx-version-min=$(MACOS_MIN) -Isrc/core
-OBJCFLAGS := -fobjc-arc -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations -mmacosx-version-min=$(MACOS_MIN) -Isrc/core -Isrc/ui
-LDFLAGS := -mmacosx-version-min=$(MACOS_MIN) -framework AppKit -framework Foundation -framework Quartz -framework CoreServices
+COMMON_WARN  := -Wall -Wextra -Werror -Wno-deprecated-declarations -mmacosx-version-min=$(MACOS_MIN)
+DEPFLAGS     := -MMD -MP
+CFLAGS       := -std=c17 -O2 $(COMMON_WARN) -Isrc/core
+OBJCFLAGS    := -fobjc-arc -O2 $(COMMON_WARN) -Isrc/core -Isrc/ui
+LDFLAGS      := -mmacosx-version-min=$(MACOS_MIN) -framework AppKit -framework Foundation -framework Quartz -framework CoreServices
+TEST_LDFLAGS := -mmacosx-version-min=$(MACOS_MIN)
 
-.PHONY: all run test clean
+CORE_ALL_SRCS := $(sort $(wildcard src/core/*.c))
+CORE_SRCS     := $(filter-out src/core/bench_main.c,$(CORE_ALL_SRCS))
+UI_SRCS       := $(sort $(wildcard src/ui/*.m))
+
+TEST_OBJS := $(patsubst src/core/%.c,build/test/%.o,$(CORE_ALL_SRCS))
+ALL_DEPS  := $(TEST_OBJS:.o=.d)
+ARCH_BINS :=
+
+.PHONY: all run test selftest clean
 .DEFAULT_GOAL := all
 
 all: $(SIGN_STAMP)
 
-# ---- arm64 ---------------------------------------------------------------
+define ARCH_RULES
+$(1)_CORE_OBJS := $$(patsubst src/core/%.c,build/$(1)/core/%.o,$$(CORE_SRCS))
+$(1)_UI_OBJS   := $$(patsubst src/ui/%.m,build/$(1)/ui/%.o,$$(UI_SRCS))
+$(1)_OBJS      := $$($(1)_CORE_OBJS) $$($(1)_UI_OBJS)
+$(1)_BIN       := build/$(1)/$(APP_NAME)
 
-build/arm64/vfs.o: src/core/vfs.c src/core/vfs.h | build/arm64
-	$(CC) -arch arm64 $(CFLAGS) -c $< -o $@
+ARCH_BINS += $$($(1)_BIN)
+ALL_DEPS  += $$($(1)_OBJS:.o=.d)
 
-build/arm64/watcher.o: src/core/watcher.c src/core/watcher.h | build/arm64
-	$(CC) -arch arm64 $(CFLAGS) -c $< -o $@
+build/$(1)/core/%.o: src/core/%.c
+	@mkdir -p $$(@D)
+	$$(CC) -arch $(1) $$(CFLAGS) $$(DEPFLAGS) -c $$< -o $$@
 
-build/arm64/ops.o: src/core/ops.c src/core/ops.h | build/arm64
-	$(CC) -arch arm64 $(CFLAGS) -c $< -o $@
+build/$(1)/ui/%.o: src/ui/%.m
+	@mkdir -p $$(@D)
+	$$(CC) -arch $(1) $$(OBJCFLAGS) $$(DEPFLAGS) -c $$< -o $$@
 
-build/arm64/power.o: src/core/power.c src/core/power.h src/core/ops.h src/core/vfs.h | build/arm64
-	$(CC) -arch arm64 $(CFLAGS) -c $< -o $@
+$$($(1)_BIN): $$($(1)_OBJS)
+	@mkdir -p $$(@D)
+	$$(CC) -arch $(1) $$(LDFLAGS) $$^ -o $$@
+endef
 
-build/arm64/archive.o: src/core/archive.c src/core/archive.h src/core/ops.h src/core/vfs.h | build/arm64
-	$(CC) -arch arm64 $(CFLAGS) -c $< -o $@
+$(foreach arch,$(ARCHS),$(eval $(call ARCH_RULES,$(arch))))
 
-build/arm64/PaneViewController.o: src/ui/PaneViewController.m src/ui/PaneViewController.h src/ui/FileOpsController.h src/ui/PaneAppearance.h src/ui/FileIconProvider.h src/ui/ThemeManager.h src/core/power.h src/core/archive.h src/core/vfs.h | build/arm64
-	$(CC) -arch arm64 $(OBJCFLAGS) -c $< -o $@
-
-build/arm64/FileOpsController.o: src/ui/FileOpsController.m src/ui/FileOpsController.h src/core/ops.h src/core/archive.h | build/arm64
-	$(CC) -arch arm64 $(OBJCFLAGS) -c $< -o $@
-
-build/arm64/SearchController.o: src/ui/SearchController.m src/ui/SearchController.h src/core/power.h | build/arm64
-	$(CC) -arch arm64 $(OBJCFLAGS) -c $< -o $@
-
-build/arm64/BatchRenameController.o: src/ui/BatchRenameController.m src/ui/BatchRenameController.h src/core/power.h | build/arm64
-	$(CC) -arch arm64 $(OBJCFLAGS) -c $< -o $@
-
-build/arm64/ThemeManager.o: src/ui/ThemeManager.m src/ui/ThemeManager.h | build/arm64
-	$(CC) -arch arm64 $(OBJCFLAGS) -c $< -o $@
-
-build/arm64/PinnedBarView.o: src/ui/PinnedBarView.m src/ui/PinnedBarView.h src/ui/ThemeManager.h | build/arm64
-	$(CC) -arch arm64 $(OBJCFLAGS) -c $< -o $@
-
-build/arm64/TransferPickerController.o: src/ui/TransferPickerController.m src/ui/TransferPickerController.h | build/arm64
-	$(CC) -arch arm64 $(OBJCFLAGS) -c $< -o $@
-
-build/arm64/SettingsController.o: src/ui/SettingsController.m src/ui/SettingsController.h src/ui/ThemeManager.h | build/arm64
-	$(CC) -arch arm64 $(OBJCFLAGS) -c $< -o $@
-
-build/arm64/PaneAppearance.o: src/ui/PaneAppearance.m src/ui/PaneAppearance.h src/ui/ThemeManager.h | build/arm64
-	$(CC) -arch arm64 $(OBJCFLAGS) -c $< -o $@
-
-build/arm64/FileIconProvider.o: src/ui/FileIconProvider.m src/ui/FileIconProvider.h src/ui/ThemeManager.h src/core/archive.h | build/arm64
-	$(CC) -arch arm64 $(OBJCFLAGS) -c $< -o $@
-
-build/arm64/HyklWindow.o: src/ui/HyklWindow.m src/ui/HyklWindow.h | build/arm64
-	$(CC) -arch arm64 $(OBJCFLAGS) -c $< -o $@
-
-build/arm64/main.o: src/ui/main.m src/ui/PaneViewController.h src/ui/FileOpsController.h src/ui/SearchController.h src/ui/BatchRenameController.h src/ui/PinnedBarView.h src/ui/SettingsController.h src/ui/TransferPickerController.h src/ui/HyklWindow.h src/ui/ThemeManager.h src/core/vfs.h | build/arm64
-	$(CC) -arch arm64 $(OBJCFLAGS) -c $< -o $@
-
-build/arm64/Hykl: build/arm64/vfs.o build/arm64/watcher.o build/arm64/ops.o build/arm64/power.o build/arm64/archive.o build/arm64/PaneViewController.o build/arm64/FileOpsController.o build/arm64/SearchController.o build/arm64/BatchRenameController.o build/arm64/ThemeManager.o build/arm64/PinnedBarView.o build/arm64/TransferPickerController.o build/arm64/SettingsController.o build/arm64/PaneAppearance.o build/arm64/FileIconProvider.o build/arm64/HyklWindow.o build/arm64/main.o
-	$(CC) -arch arm64 $(LDFLAGS) $^ -o $@
-
-# ---- x86_64 --------------------------------------------------------------
-
-build/x86_64/vfs.o: src/core/vfs.c src/core/vfs.h | build/x86_64
-	$(CC) -arch x86_64 $(CFLAGS) -c $< -o $@
-
-build/x86_64/watcher.o: src/core/watcher.c src/core/watcher.h | build/x86_64
-	$(CC) -arch x86_64 $(CFLAGS) -c $< -o $@
-
-build/x86_64/ops.o: src/core/ops.c src/core/ops.h | build/x86_64
-	$(CC) -arch x86_64 $(CFLAGS) -c $< -o $@
-
-build/x86_64/power.o: src/core/power.c src/core/power.h src/core/ops.h src/core/vfs.h | build/x86_64
-	$(CC) -arch x86_64 $(CFLAGS) -c $< -o $@
-
-build/x86_64/archive.o: src/core/archive.c src/core/archive.h src/core/ops.h src/core/vfs.h | build/x86_64
-	$(CC) -arch x86_64 $(CFLAGS) -c $< -o $@
-
-build/x86_64/PaneViewController.o: src/ui/PaneViewController.m src/ui/PaneViewController.h src/ui/FileOpsController.h src/ui/PaneAppearance.h src/ui/FileIconProvider.h src/ui/ThemeManager.h src/core/power.h src/core/archive.h src/core/vfs.h | build/x86_64
-	$(CC) -arch x86_64 $(OBJCFLAGS) -c $< -o $@
-
-build/x86_64/FileOpsController.o: src/ui/FileOpsController.m src/ui/FileOpsController.h src/core/ops.h src/core/archive.h | build/x86_64
-	$(CC) -arch x86_64 $(OBJCFLAGS) -c $< -o $@
-
-build/x86_64/SearchController.o: src/ui/SearchController.m src/ui/SearchController.h src/core/power.h | build/x86_64
-	$(CC) -arch x86_64 $(OBJCFLAGS) -c $< -o $@
-
-build/x86_64/BatchRenameController.o: src/ui/BatchRenameController.m src/ui/BatchRenameController.h src/core/power.h | build/x86_64
-	$(CC) -arch x86_64 $(OBJCFLAGS) -c $< -o $@
-
-build/x86_64/ThemeManager.o: src/ui/ThemeManager.m src/ui/ThemeManager.h | build/x86_64
-	$(CC) -arch x86_64 $(OBJCFLAGS) -c $< -o $@
-
-build/x86_64/PinnedBarView.o: src/ui/PinnedBarView.m src/ui/PinnedBarView.h src/ui/ThemeManager.h | build/x86_64
-	$(CC) -arch x86_64 $(OBJCFLAGS) -c $< -o $@
-
-build/x86_64/TransferPickerController.o: src/ui/TransferPickerController.m src/ui/TransferPickerController.h | build/x86_64
-	$(CC) -arch x86_64 $(OBJCFLAGS) -c $< -o $@
-
-build/x86_64/SettingsController.o: src/ui/SettingsController.m src/ui/SettingsController.h src/ui/ThemeManager.h | build/x86_64
-	$(CC) -arch x86_64 $(OBJCFLAGS) -c $< -o $@
-
-build/x86_64/PaneAppearance.o: src/ui/PaneAppearance.m src/ui/PaneAppearance.h src/ui/ThemeManager.h | build/x86_64
-	$(CC) -arch x86_64 $(OBJCFLAGS) -c $< -o $@
-
-build/x86_64/FileIconProvider.o: src/ui/FileIconProvider.m src/ui/FileIconProvider.h src/ui/ThemeManager.h src/core/archive.h | build/x86_64
-	$(CC) -arch x86_64 $(OBJCFLAGS) -c $< -o $@
-
-build/x86_64/HyklWindow.o: src/ui/HyklWindow.m src/ui/HyklWindow.h | build/x86_64
-	$(CC) -arch x86_64 $(OBJCFLAGS) -c $< -o $@
-
-build/x86_64/main.o: src/ui/main.m src/ui/PaneViewController.h src/ui/FileOpsController.h src/ui/SearchController.h src/ui/BatchRenameController.h src/ui/PinnedBarView.h src/ui/SettingsController.h src/ui/TransferPickerController.h src/ui/HyklWindow.h src/ui/ThemeManager.h src/core/vfs.h | build/x86_64
-	$(CC) -arch x86_64 $(OBJCFLAGS) -c $< -o $@
-
-build/x86_64/Hykl: build/x86_64/vfs.o build/x86_64/watcher.o build/x86_64/ops.o build/x86_64/power.o build/x86_64/archive.o build/x86_64/PaneViewController.o build/x86_64/FileOpsController.o build/x86_64/SearchController.o build/x86_64/BatchRenameController.o build/x86_64/ThemeManager.o build/x86_64/PinnedBarView.o build/x86_64/TransferPickerController.o build/x86_64/SettingsController.o build/x86_64/PaneAppearance.o build/x86_64/FileIconProvider.o build/x86_64/HyklWindow.o build/x86_64/main.o
-	$(CC) -arch x86_64 $(LDFLAGS) $^ -o $@
-
-# ---- Universal bundle ----------------------------------------------------
-
-$(MACOS_BIN): build/arm64/Hykl build/x86_64/Hykl | $(CONTENTS_DIR)/MacOS
-	$(LIPO) -create build/arm64/Hykl build/x86_64/Hykl -output $@
+$(MACOS_BIN): $(ARCH_BINS) | $(CONTENTS_DIR)/MacOS
+	$(LIPO) -create $^ -output $@
 
 $(PLIST_DEST): resources/Info.plist | $(CONTENTS_DIR)
 	cp $< $@
 
-build/arm64 build/x86_64 build $(CONTENTS_DIR) $(CONTENTS_DIR)/MacOS:
+$(CONTENTS_DIR) $(CONTENTS_DIR)/MacOS:
 	mkdir -p $@
 
-# Ad-hoc sign after every change of the binary or Info.plist.
 $(SIGN_STAMP): $(MACOS_BIN) $(PLIST_DEST)
 	$(CODESIGN) --force --deep --sign - $(APP_BUNDLE)
 	touch $@
 
-# ---- CLI test / benchmark (native architecture) --------------------------
+build/test/%.o: src/core/%.c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 
-build/hykl-test: src/core/bench_main.c src/core/vfs.c src/core/watcher.c src/core/ops.c src/core/power.c src/core/archive.c \
-                     src/core/vfs.h src/core/watcher.h src/core/ops.h src/core/power.h src/core/archive.h | build
-	$(CC) $(CFLAGS) src/core/bench_main.c src/core/vfs.c src/core/watcher.c src/core/ops.c src/core/power.c src/core/archive.c -o $@
+$(TEST_BIN): $(TEST_OBJS)
+	@mkdir -p $(@D)
+	$(CC) $(TEST_LDFLAGS) $^ -o $@
 
-test: build/hykl-test
-	./build/hykl-test selftest
-	./build/hykl-test bench /usr/bin
+selftest: $(TEST_BIN)
+	./$(TEST_BIN) selftest
+
+test: $(TEST_BIN)
+	./$(TEST_BIN) selftest
+	./$(TEST_BIN) bench /usr/bin
 
 run: all
 	open $(APP_BUNDLE)
 
 clean:
 	rm -rf build
+
+-include $(ALL_DEPS)

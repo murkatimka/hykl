@@ -1,14 +1,27 @@
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
+#import <Quartz/Quartz.h>
 
+#import "PaneViewController.h"
 #import "vfs.h"
 
-@interface AppDelegate : NSObject <NSApplicationDelegate>
+@interface AppDelegate : NSObject <NSApplicationDelegate, PaneViewControllerDelegate,
+                                  QLPreviewPanelDataSource, QLPreviewPanelDelegate>
 @property (nonatomic, strong) NSWindow *window;
+@property (nonatomic, strong) NSSplitView *splitView;
+@property (nonatomic, strong) PaneViewController *leftPane;
+@property (nonatomic, strong) PaneViewController *rightPane;
+@property (nonatomic, weak) PaneViewController *activePane;
+@property (nonatomic, strong, nullable) NSURL *previewURL;
+@property (nonatomic, strong, nullable) id eventMonitor;
 @end
 
 @interface AppDelegate ()
 - (void)buildMainMenu;
+- (void)setActivePane:(PaneViewController *)pane focusTable:(BOOL)focusTable;
+- (void)switchActivePane;
+- (void)toggleQuickLook;
+- (NSEvent *)handleMonitoredKeyDown:(NSEvent *)event;
 @end
 
 @implementation AppDelegate
@@ -19,7 +32,7 @@
 
     [self buildMainMenu];
 
-    NSRect contentRect = NSMakeRect(0.0, 0.0, 1000.0, 650.0);
+    NSRect contentRect = NSMakeRect(0.0, 0.0, 1200.0, 750.0);
     NSWindowStyleMask styleMask = NSWindowStyleMaskTitled
                                 | NSWindowStyleMaskClosable
                                 | NSWindowStyleMaskMiniaturizable
@@ -31,31 +44,57 @@
                                                        defer:NO];
     window.title = @"Funcler";
     window.releasedWhenClosed = NO;
+    window.minSize = NSMakeSize(700.0, 450.0);
     [window center];
 
     NSView *contentView = [[NSView alloc] initWithFrame:contentRect];
     window.contentView = contentView;
 
-    /* The version string comes from the C17 core, so this reference proves
-       that src/core/vfs.c is really compiled and linked into the binary. */
-    NSString *coreVersion = [NSString stringWithUTF8String:funcler_core_version()];
-    NSString *versionText = [NSString stringWithFormat:@"Funcler Core %@", coreVersion];
+    PaneViewController *leftPane = [[PaneViewController alloc] initWithInitialPath:NSHomeDirectory()];
+    leftPane.delegate = self;
+    PaneViewController *rightPane = [[PaneViewController alloc] initWithInitialPath:NSHomeDirectory()];
+    rightPane.delegate = self;
+    self.leftPane = leftPane;
+    self.rightPane = rightPane;
 
-    NSTextField *versionLabel = [NSTextField labelWithString:versionText];
-    versionLabel.font = [NSFont systemFontOfSize:16.0];
-    versionLabel.alignment = NSTextAlignmentCenter;
-    versionLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [contentView addSubview:versionLabel];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [versionLabel.centerXAnchor constraintEqualToAnchor:contentView.centerXAnchor],
-        [versionLabel.centerYAnchor constraintEqualToAnchor:contentView.centerYAnchor],
-    ]];
+    NSSplitView *splitView = [[NSSplitView alloc] initWithFrame:contentView.bounds];
+    splitView.vertical = YES;
+    splitView.dividerStyle = NSSplitViewDividerStyleThin;
+    splitView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [splitView addArrangedSubview:leftPane.view];
+    [splitView addArrangedSubview:rightPane.view];
+    [contentView addSubview:splitView];
+    self.splitView = splitView;
 
     self.window = window;
 
     [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
+
+    [splitView adjustSubviews];
+    CGFloat half = (NSWidth(splitView.bounds) - splitView.dividerThickness) / 2.0;
+    [splitView setPosition:half ofDividerAtIndex:0];
+
+    [self setActivePane:leftPane focusTable:YES];
+
+    __weak AppDelegate *weakSelf = self;
+    self.eventMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+                                                             handler:^NSEvent * _Nullable(NSEvent * _Nonnull event) {
+        AppDelegate *strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            return event;
+        }
+        return [strongSelf handleMonitoredKeyDown:event];
+    }];
+}
+
+- (void)applicationWillTerminate:(NSNotification *)notification
+{
+    (void)notification;
+    if (self.eventMonitor != nil) {
+        [NSEvent removeMonitor:self.eventMonitor];
+        self.eventMonitor = nil;
+    }
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender
@@ -63,6 +102,179 @@
     (void)sender;
     return YES;
 }
+
+#pragma mark - Active pane
+
+- (void)setActivePane:(PaneViewController *)pane focusTable:(BOOL)focusTable
+{
+    if (pane == nil) {
+        return;
+    }
+    if (self.activePane != pane) {
+        self.activePane.active = NO;
+        pane.active = YES;
+        self.activePane = pane;
+    }
+    if (focusTable) {
+        [pane focusTable];
+    }
+}
+
+- (void)switchActivePane
+{
+    PaneViewController *target = self.activePane == self.leftPane ? self.rightPane : self.leftPane;
+    [self setActivePane:target focusTable:YES];
+}
+
+#pragma mark - PaneViewControllerDelegate
+
+- (void)paneDidBecomeActive:(PaneViewController *)pane
+{
+    [self setActivePane:pane focusTable:NO];
+}
+
+- (void)paneDidRequestSwitchPane:(PaneViewController *)pane
+{
+    (void)pane;
+    [self switchActivePane];
+}
+
+- (void)paneDidRequestQuickLook:(PaneViewController *)pane
+{
+    (void)pane;
+    [self toggleQuickLook];
+}
+
+#pragma mark - Monitored keys
+
+- (NSEvent *)handleMonitoredKeyDown:(NSEvent *)event
+{
+    NSEventModifierFlags modifiers = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    if (event.keyCode == 48
+        && (modifiers & (NSEventModifierFlagCommand | NSEventModifierFlagOption | NSEventModifierFlagControl)) == 0) {
+        [self switchActivePane];
+        return nil;
+    }
+    if (event.keyCode == 49
+        && (modifiers & (NSEventModifierFlagCommand | NSEventModifierFlagOption | NSEventModifierFlagControl)) == 0) {
+        if ([QLPreviewPanel sharedPreviewPanelExists]
+            && [[QLPreviewPanel sharedPreviewPanel] isVisible]) {
+            [self toggleQuickLook];
+            return nil;
+        }
+    }
+    return event;
+}
+
+#pragma mark - Quick Look
+
+- (NSURL *)selectedFileURLInActivePane
+{
+    NSURL *url = self.activePane.selectedURL;
+    if (url == nil) {
+        return nil;
+    }
+    BOOL isDirectory = NO;
+    if ([[NSFileManager defaultManager] fileExistsAtPath:url.path isDirectory:&isDirectory] && isDirectory) {
+        return nil;
+    }
+    return url;
+}
+
+- (void)toggleQuickLook
+{
+    QLPreviewPanel *panel = [QLPreviewPanel sharedPreviewPanel];
+    if ([panel isVisible]) {
+        [panel orderOut:nil];
+        [self.window makeKeyAndOrderFront:nil];
+        [self.activePane focusTable];
+        return;
+    }
+    NSURL *url = [self selectedFileURLInActivePane];
+    if (url == nil) {
+        return;
+    }
+    self.previewURL = url;
+    [panel updateController];
+    [panel reloadData];
+    [panel makeKeyAndOrderFront:nil];
+}
+
+- (BOOL)acceptsPreviewPanelControl:(QLPreviewPanel *)panel
+{
+    (void)panel;
+    return YES;
+}
+
+- (void)beginPreviewPanelControl:(QLPreviewPanel *)panel
+{
+    panel.dataSource = self;
+    panel.delegate = self;
+}
+
+- (void)endPreviewPanelControl:(QLPreviewPanel *)panel
+{
+    panel.dataSource = nil;
+    panel.delegate = nil;
+}
+
+- (NSInteger)numberOfPreviewItemsInPreviewPanel:(QLPreviewPanel *)panel
+{
+    (void)panel;
+    return self.previewURL != nil ? 1 : 0;
+}
+
+- (id<QLPreviewItem>)previewPanel:(QLPreviewPanel *)panel previewItemAtIndex:(NSInteger)index
+{
+    (void)panel;
+    (void)index;
+    return (id<QLPreviewItem>)self.previewURL;
+}
+
+#pragma mark - Menu actions
+
+- (void)closeWindowAction:(id)sender
+{
+    [self.window performClose:sender];
+}
+
+- (void)toggleHiddenFilesAction:(id)sender
+{
+    (void)sender;
+    [self.activePane toggleHiddenFiles];
+}
+
+- (void)reloadActivePaneAction:(id)sender
+{
+    (void)sender;
+    [self.activePane reload];
+}
+
+- (void)focusPathFieldAction:(id)sender
+{
+    (void)sender;
+    [self.activePane focusPathField];
+}
+
+- (void)focusFilterFieldAction:(id)sender
+{
+    (void)sender;
+    [self.activePane focusFilterField];
+}
+
+- (void)navigateToParentAction:(id)sender
+{
+    (void)sender;
+    [self.activePane navigateToParent];
+}
+
+- (void)toggleQuickLookAction:(id)sender
+{
+    (void)sender;
+    [self toggleQuickLook];
+}
+
+#pragma mark - Main menu
 
 - (void)buildMainMenu
 {
@@ -72,7 +284,6 @@
                                                           action:nil
                                                    keyEquivalent:@""];
     [mainMenu addItem:appMenuItem];
-
     NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@"Funcler"];
     NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"Quit Funcler"
                                                      action:@selector(terminate:)
@@ -80,8 +291,112 @@
     quitItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     quitItem.target = NSApp;
     [appMenu addItem:quitItem];
-
     appMenuItem.submenu = appMenu;
+
+    NSMenuItem *fileMenuItem = [[NSMenuItem alloc] initWithTitle:@"File"
+                                                          action:nil
+                                                   keyEquivalent:@""];
+    [mainMenu addItem:fileMenuItem];
+    NSMenu *fileMenu = [[NSMenu alloc] initWithTitle:@"File"];
+    NSMenuItem *closeItem = [[NSMenuItem alloc] initWithTitle:@"Close Window"
+                                                       action:@selector(closeWindowAction:)
+                                                keyEquivalent:@"w"];
+    closeItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+    closeItem.target = self;
+    [fileMenu addItem:closeItem];
+    fileMenuItem.submenu = fileMenu;
+
+    NSMenuItem *editMenuItem = [[NSMenuItem alloc] initWithTitle:@"Edit"
+                                                          action:nil
+                                                   keyEquivalent:@""];
+    [mainMenu addItem:editMenuItem];
+    NSMenu *editMenu = [[NSMenu alloc] initWithTitle:@"Edit"];
+    NSMenuItem *undoItem = [[NSMenuItem alloc] initWithTitle:@"Undo"
+                                                      action:@selector(undo:)
+                                               keyEquivalent:@"z"];
+    undoItem.target = nil;
+    [editMenu addItem:undoItem];
+    NSMenuItem *redoItem = [[NSMenuItem alloc] initWithTitle:@"Redo"
+                                                      action:@selector(redo:)
+                                               keyEquivalent:@"z"];
+    redoItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    redoItem.target = nil;
+    [editMenu addItem:redoItem];
+    [editMenu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *cutItem = [[NSMenuItem alloc] initWithTitle:@"Cut"
+                                                     action:@selector(cut:)
+                                              keyEquivalent:@"x"];
+    cutItem.target = nil;
+    [editMenu addItem:cutItem];
+    NSMenuItem *copyItem = [[NSMenuItem alloc] initWithTitle:@"Copy"
+                                                      action:@selector(copy:)
+                                               keyEquivalent:@"c"];
+    copyItem.target = nil;
+    [editMenu addItem:copyItem];
+    NSMenuItem *pasteItem = [[NSMenuItem alloc] initWithTitle:@"Paste"
+                                                       action:@selector(paste:)
+                                                keyEquivalent:@"v"];
+    pasteItem.target = nil;
+    [editMenu addItem:pasteItem];
+    NSMenuItem *selectAllItem = [[NSMenuItem alloc] initWithTitle:@"Select All"
+                                                           action:@selector(selectAll:)
+                                                    keyEquivalent:@"a"];
+    selectAllItem.target = nil;
+    [editMenu addItem:selectAllItem];
+    editMenuItem.submenu = editMenu;
+
+    NSMenuItem *viewMenuItem = [[NSMenuItem alloc] initWithTitle:@"View"
+                                                          action:nil
+                                                   keyEquivalent:@""];
+    [mainMenu addItem:viewMenuItem];
+    NSMenu *viewMenu = [[NSMenu alloc] initWithTitle:@"View"];
+    NSMenuItem *hiddenItem = [[NSMenuItem alloc] initWithTitle:@"Toggle Hidden Files"
+                                                        action:@selector(toggleHiddenFilesAction:)
+                                                 keyEquivalent:@"."];
+    hiddenItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    hiddenItem.target = self;
+    [viewMenu addItem:hiddenItem];
+    NSMenuItem *reloadItem = [[NSMenuItem alloc] initWithTitle:@"Reload"
+                                                        action:@selector(reloadActivePaneAction:)
+                                                 keyEquivalent:@"r"];
+    reloadItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+    reloadItem.target = self;
+    [viewMenu addItem:reloadItem];
+    [viewMenu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *pathItem = [[NSMenuItem alloc] initWithTitle:@"Focus Path Field"
+                                                      action:@selector(focusPathFieldAction:)
+                                               keyEquivalent:@"l"];
+    pathItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+    pathItem.target = self;
+    [viewMenu addItem:pathItem];
+    NSMenuItem *filterItem = [[NSMenuItem alloc] initWithTitle:@"Focus Filter Field"
+                                                        action:@selector(focusFilterFieldAction:)
+                                                 keyEquivalent:@"f"];
+    filterItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+    filterItem.target = self;
+    [viewMenu addItem:filterItem];
+    [viewMenu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *quickLookItem = [[NSMenuItem alloc] initWithTitle:@"Quick Look"
+                                                           action:@selector(toggleQuickLookAction:)
+                                                    keyEquivalent:@""];
+    quickLookItem.target = self;
+    [viewMenu addItem:quickLookItem];
+    viewMenuItem.submenu = viewMenu;
+
+    NSMenuItem *goMenuItem = [[NSMenuItem alloc] initWithTitle:@"Go"
+                                                        action:nil
+                                                 keyEquivalent:@""];
+    [mainMenu addItem:goMenuItem];
+    NSMenu *goMenu = [[NSMenu alloc] initWithTitle:@"Go"];
+    NSString *upArrow = [NSString stringWithFormat:@"%C", (unichar)NSUpArrowFunctionKey];
+    NSMenuItem *parentItem = [[NSMenuItem alloc] initWithTitle:@"Enclosing Folder"
+                                                        action:@selector(navigateToParentAction:)
+                                                 keyEquivalent:upArrow];
+    parentItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+    parentItem.target = self;
+    [goMenu addItem:parentItem];
+    goMenuItem.submenu = goMenu;
+
     NSApp.mainMenu = mainMenu;
 }
 

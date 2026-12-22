@@ -16,8 +16,8 @@ CODESIGN := codesign
 MACOS_MIN := 12.0
 
 CFLAGS := -std=c17 -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations -mmacosx-version-min=$(MACOS_MIN) -Isrc/core
-OBJCFLAGS := -fobjc-arc -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations -mmacosx-version-min=$(MACOS_MIN) -Isrc/core
-LDFLAGS := -mmacosx-version-min=$(MACOS_MIN) -framework AppKit -framework Foundation
+OBJCFLAGS := -fobjc-arc -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations -mmacosx-version-min=$(MACOS_MIN) -Isrc/core -Isrc/ui
+LDFLAGS := -mmacosx-version-min=$(MACOS_MIN) -framework AppKit -framework Foundation -framework Quartz
 
 .PHONY: all run test clean
 .DEFAULT_GOAL := all
@@ -32,10 +32,13 @@ build/arm64/vfs.o: src/core/vfs.c src/core/vfs.h | build/arm64
 build/arm64/watcher.o: src/core/watcher.c src/core/watcher.h | build/arm64
 	$(CC) -arch arm64 $(CFLAGS) -c $< -o $@
 
-build/arm64/main.o: src/ui/main.m src/core/vfs.h | build/arm64
+build/arm64/PaneViewController.o: src/ui/PaneViewController.m src/ui/PaneViewController.h src/core/vfs.h | build/arm64
 	$(CC) -arch arm64 $(OBJCFLAGS) -c $< -o $@
 
-build/arm64/Funcler: build/arm64/vfs.o build/arm64/watcher.o build/arm64/main.o
+build/arm64/main.o: src/ui/main.m src/ui/PaneViewController.h src/core/vfs.h | build/arm64
+	$(CC) -arch arm64 $(OBJCFLAGS) -c $< -o $@
+
+build/arm64/Funcler: build/arm64/vfs.o build/arm64/watcher.o build/arm64/PaneViewController.o build/arm64/main.o
 	$(CC) -arch arm64 $(LDFLAGS) $^ -o $@
 
 # ---- x86_64 --------------------------------------------------------------
@@ -46,10 +49,13 @@ build/x86_64/vfs.o: src/core/vfs.c src/core/vfs.h | build/x86_64
 build/x86_64/watcher.o: src/core/watcher.c src/core/watcher.h | build/x86_64
 	$(CC) -arch x86_64 $(CFLAGS) -c $< -o $@
 
-build/x86_64/main.o: src/ui/main.m src/core/vfs.h | build/x86_64
+build/x86_64/PaneViewController.o: src/ui/PaneViewController.m src/ui/PaneViewController.h src/core/vfs.h | build/x86_64
 	$(CC) -arch x86_64 $(OBJCFLAGS) -c $< -o $@
 
-build/x86_64/Funcler: build/x86_64/vfs.o build/x86_64/watcher.o build/x86_64/main.o
+build/x86_64/main.o: src/ui/main.m src/ui/PaneViewController.h src/core/vfs.h | build/x86_64
+	$(CC) -arch x86_64 $(OBJCFLAGS) -c $< -o $@
+
+build/x86_64/Funcler: build/x86_64/vfs.o build/x86_64/watcher.o build/x86_64/PaneViewController.o build/x86_64/main.o
 	$(CC) -arch x86_64 $(LDFLAGS) $^ -o $@
 
 # ---- Universal bundle ----------------------------------------------------

@@ -6,16 +6,24 @@
   Universal Binary (arm64 + x86_64), пустое окно AppKit 1000×650, ad-hoc подпись.
 - **Этап 1 завершён**: ядро VFS на C17 (`getattrlistbulk` + string arena + динамический
   массив записей), событийный kqueue-вотчер директории и CLI `funcler-test`
-  (`selftest` + `bench`). UI не изменялся и ядро пока не использует.
+  (`selftest` + `bench`).
+- **Этап 2 завершён**: двухпанельный AppKit UI на `PaneViewController`: путь, живой
+  фильтр, виртуализированная таблица `Name`/`Size`/`Modified`, статус/ошибки,
+  асинхронная загрузка через GCD с `loadGeneration`, вотчер через
+  `dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, ...)`, навигация, активная
+  панель, горячие клавиши, Quick Look (`QLPreviewPanel`), меню и Universal Binary.
 
 ## Ограничения
 
 - Ядро (`src/core/`) — только C17 и публичные POSIX/Darwin API: `<sys/attr.h>`,
   `<sys/vnode.h>`, `<sys/event.h>`, `<fcntl.h>`, `<unistd.h>`.
-- UI (`src/ui/`) — Objective-C с ARC, только AppKit и Foundation.
+- UI (`src/ui/`) — Objective-C с ARC, только AppKit, Foundation и Quartz
+  (QuickLookUI для `QLPreviewPanel`).
 - Минимальная версия ОС — macOS 12.0, Universal Binary `arm64` + `x86_64`, склейка `lipo`.
 - Без Swift, C++, CMake, `.xcodeproj` и сторонних зависимостей.
 - В ядре нет поллинга, таймеров и фоновых потоков: вотчер блокируется в `kevent()`.
+- В UI нет `NSTimer`/поллинга: чтение диска только асинхронно в GCD-очереди,
+  обновления по событиям файловой системы через GCD vnode source.
 
 ## Структура проекта
 
@@ -34,7 +42,9 @@
     │   ├── watcher.c       # kqueue EVFILT_VNODE для одной директории
     │   └── bench_main.c    # CLI: selftest и bench <path>
     └── ui/
-        └── main.m          # NSApplication, AppDelegate, окно, меню
+        ├── PaneViewController.h  # протокол делегата и интерфейс панели
+        ├── PaneViewController.m  # панель: таблица, фильтр, сортировка, загрузка, вотчер
+        └── main.m                # NSApplication, AppDelegate, окно, split view, меню, Quick Look
 ```
 
 ## Команды
@@ -102,14 +112,48 @@ make clean  # удалить build/
 - `bench <path>` — печатает количество записей, время чтения и сортировки по имени
   (`dirs_first`) в мс, объём arena в КБ и первые 5 записей.
 
+## UI (`src/ui/`) — этап 2
+
+- `main.m`: окно `Funcler` 1200×750 (минимальный размер 700×450), горизонтальный
+  `NSSplitView` (side-by-side) с двумя `PaneViewController`, старт в
+  `NSHomeDirectory()`. Активная панель отслеживается по фокусу таблицы/полей:
+  подсвечивается рамкой `controlAccentColor`, фоном поля пути и цветом статуса.
+- Меню: `Funcler` (Quit `Cmd+Q`), `File` (Close Window `Cmd+W`), `Edit`
+  (Undo/Redo/Cut/Copy/Paste/Select All), `View` (Toggle Hidden Files
+  `Cmd+Shift+.`, Reload `Cmd+R`, Focus Path Field `Cmd+L`, Focus Filter Field
+  `Cmd+F`, Quick Look), `Go` (Enclosing Folder `Cmd+↑`).
+- Горячие клавиши: `Tab` переключает активную панель; в таблице `Enter` открывает
+  выбранный элемент (каталог — вход, файл — `NSWorkspace openURL:`), `Space`
+  открывает/закрывает `QLPreviewPanel` для выбранного файла, `Backspace`/`Cmd+↑`
+  переходят к родителю; `Esc` в фильтре очищает его и возвращает фокус в таблицу.
+  `AppDelegate` реализует `QLPreviewPanelDataSource`/`QLPreviewPanelDelegate` и
+  методы контроллера панели (`accepts/begin/endPreviewPanelControl:`).
+- `PaneViewController`: вертикальный Auto Layout — `NSTextField` пути (Enter —
+  переход с `stringByExpandingTildeInPath`), `NSSearchField` с placeholder
+  `Filter...`, `NSScrollView` + view-based `NSTableView`, нередактируемый статус.
+  Колонки: `Name` (иконка каталога/файла через `NSWorkspace iconForFileType:`),
+  `Size` (B/KB/MB/GB, `—` для каталогов), `Modified` (`YYYY-MM-DD HH:MM`).
+  Клик по заголовку меняет `sortDescriptors` → `funcler_dir_sort` с
+  `dirs_first = true`; ввод в фильтр пересчитывает индексы через
+  `funcler_dir_filter` без повторного чтения с диска. Статус показывает
+  `X items` или `X / Y items` при активном фильтре, либо текст `strerror(errno)`
+  (`Permission denied`, `No such file or directory`, ...) при ошибке чтения.
+- Загрузка: `loadGeneration` отбрасывает устаревшие ответы; фоновая GCD-очередь
+  вызывает `funcler_dir_read` + `funcler_dir_sort`, main queue подменяет
+  `FunclerDirList`, пересчитывает фильтр, сохраняет выделение и делает
+  `reloadData`. Вотчер: при смене пути старый `dispatch_source_t` отменяется,
+  создаётся новый на `open(path, O_EVTONLY)` с маской
+  `DISPATCH_VNODE_WRITE | DELETE | RENAME | ATTRIB`; событие вызывает `reload`
+  текущего каталога.
+
 ## Сборка
 
-- `build/Funcler.app`: `vfs.c`, `watcher.c` (C17) и `main.m` (ObjC/ARC) компилируются
-  раздельно под `arm64` и `x86_64` с `-O2 -Wall -Wextra -Werror
-  -Wno-deprecated-declarations -mmacosx-version-min=12.0`; бинарники линкуются с
-  `-framework AppKit -framework Foundation`, склеиваются `lipo -create` в
-  `Contents/MacOS/Funcler`, `Info.plist` копируется в `Contents/Info.plist`, в конце
-  `codesign --force --deep --sign - build/Funcler.app`.
+- `build/Funcler.app`: `vfs.c`, `watcher.c` (C17), `PaneViewController.m` и `main.m`
+  (ObjC/ARC) компилируются раздельно под `arm64` и `x86_64` с
+  `-O2 -Wall -Wextra -Werror -Wno-deprecated-declarations -mmacosx-version-min=12.0`;
+  бинарники линкуются с `-framework AppKit -framework Foundation -framework Quartz`,
+  склеиваются `lipo -create` в `Contents/MacOS/Funcler`, `Info.plist` копируется в
+  `Contents/Info.plist`, в конце `codesign --force --deep --sign - build/Funcler.app`.
 - `build/funcler-test`: `bench_main.c`, `vfs.c`, `watcher.c` собираются в один
   нативный бинарник без `-arch`.
 
@@ -124,5 +168,5 @@ make clean  # удалить build/
 
 ## Следующие этапы
 
-Подключение VFS и вотчера к UI (обновление списка по событиям kqueue без поллинга),
-навигация по каталогам, отображение метаданных и фильтрация в окне.
+Файловые операции (копирование, перемещение, удаление, переименование), вкладки и
+закладки, расширенные метаданные и дальнейшая оптимизация UI.

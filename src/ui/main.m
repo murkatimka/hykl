@@ -2,10 +2,13 @@
 #import <Foundation/Foundation.h>
 #import <Quartz/Quartz.h>
 
+#import "BatchRenameController.h"
 #import "PaneViewController.h"
+#import "SearchController.h"
 #import "vfs.h"
 
 @interface AppDelegate : NSObject <NSApplicationDelegate, PaneViewControllerDelegate,
+                                  SearchControllerDelegate, BatchRenameControllerDelegate,
                                   QLPreviewPanelDataSource, QLPreviewPanelDelegate>
 @property (nonatomic, strong) NSWindow *window;
 @property (nonatomic, strong) NSSplitView *splitView;
@@ -14,6 +17,8 @@
 @property (nonatomic, weak) PaneViewController *activePane;
 @property (nonatomic, strong, nullable) NSURL *previewURL;
 @property (nonatomic, strong, nullable) id eventMonitor;
+@property (nonatomic, strong, nullable) SearchController *searchController;
+@property (nonatomic, strong, nullable) BatchRenameController *batchRenameController;
 @end
 
 @interface AppDelegate ()
@@ -26,6 +31,14 @@
 - (void)deletePermanentlyAction:(id)sender;
 - (void)copyToOtherPaneAction:(id)sender;
 - (void)moveToOtherPaneAction:(id)sender;
+- (void)searchAction:(id)sender;
+- (void)batchRenameAction:(id)sender;
+- (void)toggleCompareAction:(id)sender;
+- (void)calculateSelectedFolderSizeAction:(id)sender;
+- (void)calculateAllFolderSizesAction:(id)sender;
+- (void)openInTerminalAction:(id)sender;
+- (void)showSearchPanel;
+- (void)showBatchRenamePanel;
 - (void)toggleQuickLook;
 - (NSEvent *)handleMonitoredKeyDown:(NSEvent *)event;
 @end
@@ -163,6 +176,18 @@
 {
     (void)pane;
     [self toggleQuickLook];
+}
+
+- (void)paneDidRequestSearch:(PaneViewController *)pane
+{
+    (void)pane;
+    [self showSearchPanel];
+}
+
+- (void)paneDidRequestBatchRename:(PaneViewController *)pane
+{
+    (void)pane;
+    [self showBatchRenamePanel];
 }
 
 #pragma mark - Monitored keys
@@ -325,6 +350,106 @@
     [self toggleQuickLook];
 }
 
+- (void)showSearchPanel
+{
+    PaneViewController *pane = self.activePane;
+    if (pane == nil || pane.currentPath.length == 0) {
+        return;
+    }
+    if (self.searchController == nil) {
+        SearchController *controller = [[SearchController alloc] init];
+        controller.delegate = self;
+        self.searchController = controller;
+    }
+    [self.searchController showForDirectory:pane.currentPath];
+}
+
+- (void)showBatchRenamePanel
+{
+    PaneViewController *pane = self.activePane;
+    if (pane == nil || pane.currentPath.length == 0) {
+        return;
+    }
+    NSArray<NSString *> *names = [pane selectedItemNames];
+    if (names.count == 0) {
+        NSBeep();
+        return;
+    }
+    if (self.batchRenameController == nil) {
+        BatchRenameController *controller = [[BatchRenameController alloc] init];
+        controller.delegate = self;
+        self.batchRenameController = controller;
+    }
+    [self.batchRenameController showForDirectory:pane.currentPath names:names];
+}
+
+- (void)searchAction:(id)sender
+{
+    (void)sender;
+    [self showSearchPanel];
+}
+
+- (void)batchRenameAction:(id)sender
+{
+    (void)sender;
+    [self showBatchRenamePanel];
+}
+
+- (void)toggleCompareAction:(id)sender
+{
+    (void)sender;
+    [self.activePane toggleCompareWithOtherPane];
+}
+
+- (void)calculateSelectedFolderSizeAction:(id)sender
+{
+    (void)sender;
+    [self.activePane calculateSelectedFolderSizes];
+}
+
+- (void)calculateAllFolderSizesAction:(id)sender
+{
+    (void)sender;
+    [self.activePane calculateAllFolderSizes];
+}
+
+- (void)openInTerminalAction:(id)sender
+{
+    (void)sender;
+    [self.activePane openInTerminal];
+}
+
+#pragma mark - Search / Batch rename delegates
+
+- (void)searchController:(SearchController *)controller revealPath:(NSString *)path
+{
+    (void)controller;
+    [self.window makeKeyAndOrderFront:nil];
+    [self.activePane revealPath:path];
+    [self.activePane focusTable];
+}
+
+- (void)searchController:(SearchController *)controller previewURL:(NSURL *)url
+{
+    QLPreviewPanel *panel = [QLPreviewPanel sharedPreviewPanel];
+    if ([panel isVisible]) {
+        [panel orderOut:nil];
+        [controller focusTable];
+        return;
+    }
+    self.previewURL = url;
+    [panel updateController];
+    [panel reloadData];
+    [panel makeKeyAndOrderFront:nil];
+}
+
+- (void)batchRenameControllerDidClose:(BatchRenameController *)controller
+{
+    (void)controller;
+    [self.window makeKeyAndOrderFront:nil];
+    [self.activePane focusTable];
+}
+
 #pragma mark - Main menu
 
 - (void)buildMainMenu
@@ -465,6 +590,13 @@
                                                     keyEquivalent:@""];
     quickLookItem.target = self;
     [viewMenu addItem:quickLookItem];
+    [viewMenu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *compareItem = [[NSMenuItem alloc] initWithTitle:@"Compare Panes"
+                                                         action:@selector(toggleCompareAction:)
+                                                  keyEquivalent:@"d"];
+    compareItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    compareItem.target = self;
+    [viewMenu addItem:compareItem];
     viewMenuItem.submenu = viewMenu;
 
     NSMenuItem *goMenuItem = [[NSMenuItem alloc] initWithTitle:@"Go"
@@ -480,6 +612,43 @@
     parentItem.target = self;
     [goMenu addItem:parentItem];
     goMenuItem.submenu = goMenu;
+
+    NSMenuItem *toolsMenuItem = [[NSMenuItem alloc] initWithTitle:@"Tools"
+                                                           action:nil
+                                                    keyEquivalent:@""];
+    [mainMenu addItem:toolsMenuItem];
+    NSMenu *toolsMenu = [[NSMenu alloc] initWithTitle:@"Tools"];
+    NSMenuItem *searchItem = [[NSMenuItem alloc] initWithTitle:@"Search..."
+                                                        action:@selector(searchAction:)
+                                                 keyEquivalent:@"f"];
+    searchItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    searchItem.target = self;
+    [toolsMenu addItem:searchItem];
+    NSMenuItem *batchItem = [[NSMenuItem alloc] initWithTitle:@"Batch Rename..."
+                                                       action:@selector(batchRenameAction:)
+                                                keyEquivalent:@"b"];
+    batchItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    batchItem.target = self;
+    [toolsMenu addItem:batchItem];
+    [toolsMenu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *selectedSizeItem = [[NSMenuItem alloc] initWithTitle:@"Calculate Selected Folder Size"
+                                                              action:@selector(calculateSelectedFolderSizeAction:)
+                                                       keyEquivalent:@""];
+    selectedSizeItem.target = self;
+    [toolsMenu addItem:selectedSizeItem];
+    NSMenuItem *allSizeItem = [[NSMenuItem alloc] initWithTitle:@"Calculate All Folder Sizes"
+                                                         action:@selector(calculateAllFolderSizesAction:)
+                                                  keyEquivalent:@""];
+    allSizeItem.target = self;
+    [toolsMenu addItem:allSizeItem];
+    [toolsMenu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *terminalItem = [[NSMenuItem alloc] initWithTitle:@"Open in Terminal"
+                                                          action:@selector(openInTerminalAction:)
+                                                   keyEquivalent:@"\r"];
+    terminalItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+    terminalItem.target = self;
+    [toolsMenu addItem:terminalItem];
+    toolsMenuItem.submenu = toolsMenu;
 
     NSApp.mainMenu = mainMenu;
 }

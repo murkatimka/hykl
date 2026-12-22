@@ -16,20 +16,28 @@
   GCD-очередь `FileOpsController` с плавающей панелью прогресса, диалогами
   конфликтов/ошибок и внутренним cut-clipboard, а также Vim-навигация и операции в
   `PaneViewController` без конфликтов с `bspm`/`skhd` (никаких Option-шорткатов).
+- **Этап 4A реализован (изменения в рабочем дереве, не закоммичены)**: power-модули
+  (`power.h`/`power.c`) — рекурсивный подсчёт размеров каталогов, сравнение панелей,
+  пакетное переименование (find/replace, POSIX ERE, шаблоны) и рекурсивный поиск;
+  UI-контроллеры `SearchController` (Spotlight `MDQuery` + recursive walk) и
+  `BatchRenameController`, кэш размеров папок, overlay сравнения панелей и открытие
+  текущего каталога в терминале без shell.
 
 ## Ограничения
 
 - Ядро (`src/core/`) — только C17 и публичные POSIX/Darwin API: `<sys/attr.h>`,
-  `<sys/vnode.h>`, `<sys/event.h>`, `<fcntl.h>`, `<unistd.h>`.
-- UI (`src/ui/`) — Objective-C с ARC, только AppKit, Foundation и Quartz
-  (QuickLookUI для `QLPreviewPanel`).
+  `<sys/vnode.h>`, `<sys/event.h>`, `<dirent.h>`, `<sys/stat.h>`, `<regex.h>`,
+  `<fcntl.h>`, `<unistd.h>`, `<sys/clonefile.h>` и стандартные заголовки.
+- UI (`src/ui/`) — Objective-C с ARC, только AppKit, Foundation, Quartz
+  (QuickLookUI для `QLPreviewPanel`) и CoreServices (`MDQuery`/`MDItem` для поиска).
 - Минимальная версия ОС — macOS 12.0, Universal Binary `arm64` + `x86_64`, склейка `lipo`.
-- Без Swift, C++, CMake, `.xcodeproj` и сторонних зависимостей.
+- Без Swift, C++, CMake, `.xcodeproj`, сторонних зависимостей и приватных API.
 - В ядре нет поллинга и таймеров: вотчер блокируется в `kevent()`; пауза файловых
-  операций — `pthread_cond_wait`, прогресс копирования троттлится до ~50 мс через
-  `clock_gettime(CLOCK_MONOTONIC)`.
-- В UI нет `NSTimer`/поллинга: чтение диска и файловые операции асинхронны в
-  GCD-очередях, обновления по событиям файловой системы через GCD vnode source.
+  операций и отмена в power-модулях — `pthread_cond_wait`/`FunclerOpControl`,
+  прогресс и батчи троттлятся до ~50 мс через `clock_gettime(CLOCK_MONOTONIC)`.
+- В UI нет `NSTimer`/поллинга: чтение диска, поиск и файловые операции асинхронны в
+  GCD-очередях, обновления по событиям файловой системы через GCD vnode source и
+  уведомлениям `MDQuery`.
 - Ни один шорткат не использует `NSEventModifierFlagOption` (он зарезервирован для
   `bspm`/`skhd`).
 
@@ -50,13 +58,19 @@
     │   ├── watcher.c       # kqueue EVFILT_VNODE для одной директории
     │   ├── ops.h           # FunclerConflictAction, FunclerOpProgress/Control, API операций
     │   ├── ops.c           # C17: mkdir/rename/copy/move/delete, pause/cancel, прогресс
-    │   └── bench_main.c    # CLI: selftest (VFS + watcher + ops) и bench <path>
+    │   ├── power.h         # API Stage 4A: dir_size, compare, batch rename, search walk
+    │   ├── power.c         # C17: рекурсивные обходы, diff, план/применение rename, поиск
+    │   └── bench_main.c    # CLI: selftest (VFS + watcher + ops + power) и bench <path>
     └── ui/
         ├── PaneViewController.h  # протокол делегата и интерфейс панели
-        ├── PaneViewController.m  # панель: таблица, фильтр, сортировка, загрузка, вотчер, Vim/операции
+        ├── PaneViewController.m  # панель: таблица, фильтр, сортировка, загрузка, вотчер, Vim/операции, размеры/сравнение/терминал
         ├── FileOpsController.h   # очередь операций, прогресс, конфликты, clipboard
         ├── FileOpsController.m   # GCD serial queue, NSPanel прогресса, NSAlert, cutPaths
-        └── main.m                # NSApplication, AppDelegate, окно, split view, меню, Quick Look
+        ├── SearchController.h    # делегат и API панели поиска
+        ├── SearchController.m    # NSPanel: MDQuery + GCD recursive walk, результаты, reveal/Quick Look
+        ├── BatchRenameController.h # делегат и API панели batch rename
+        ├── BatchRenameController.m # NSPanel: live-план, preview, apply в GCD, NSAlert
+        └── main.m                # NSApplication, AppDelegate, окно, split view, меню, Quick Look, поиск/batch
 ```
 
 ## Команды
@@ -125,7 +139,11 @@ make clean  # удалить build/
   `copy`/`copy 2`, same-inode и запрет копирования папки внутрь себя (`-EINVAL`);
   move (no-op, конфликты, запрет цикла); отмену через `FunclerOpControl` (`-ECANCELED`);
   pause/resume через `pthread_cond_wait`; `delete_recursive` без перехода по симлинкам
-  (цель симлинка вне дерева сохраняется); удаляет за собой `/tmp` и возвращает 0.
+  (цель симлинка вне дерева сохраняется); power-модули: `dir_size` без перехода по
+  симлинкам и с отменой, все статусы `dir_compare`, режимы batch rename (find/replace,
+  regex с `\1`, шаблоны, регистр, invalid/collision, swap и case-only rename), а также
+  recursive search (скрытые, регистр, отмена, symlink loop); удаляет за собой `/tmp`
+  и возвращает 0.
 - `bench <path>` — печатает количество записей, время чтения и сортировки по имени
   (`dirs_first`) в мс, объём arena в КБ и первые 5 записей.
 
@@ -135,10 +153,14 @@ make clean  # удалить build/
   `NSSplitView` (side-by-side) с двумя `PaneViewController`, старт в
   `NSHomeDirectory()`. Активная панель отслеживается по фокусу таблицы/полей:
   подсвечивается рамкой `controlAccentColor`, фоном поля пути и цветом статуса.
-- Меню: `Funcler` (Quit `Cmd+Q`), `File` (Close Window `Cmd+W`), `Edit`
+- Меню: `Funcler` (Quit `Cmd+Q`), `File` (Close Window `Cmd+W`, New Folder
+  `Cmd+Shift+N`, Rename, Trash, Delete Permanently, Copy/Move to Other Pane), `Edit`
   (Undo/Redo/Cut/Copy/Paste/Select All), `View` (Toggle Hidden Files
   `Cmd+Shift+.`, Reload `Cmd+R`, Focus Path Field `Cmd+L`, Focus Filter Field
-  `Cmd+F`, Quick Look), `Go` (Enclosing Folder `Cmd+↑`).
+  `Cmd+F`, Quick Look, Compare Panes `Cmd+Shift+D`), `Go` (Enclosing Folder `Cmd+↑`),
+  `Tools` (Search `Cmd+Shift+F`, Batch Rename `Cmd+Shift+B`, Calculate Selected Folder
+  Size, Calculate All Folder Sizes, Open in Terminal `Cmd+Return`). Ни одно меню и
+  шорткат не использует Option-модификатор.
 - Горячие клавиши: `Tab` переключает активную панель; в таблице `Enter` открывает
   выбранный элемент (каталог — вход, файл — `NSWorkspace openURL:`), `Space`
   открывает/закрывает `QLPreviewPanel` для выбранного файла, `Backspace`/`Cmd+↑`
@@ -223,6 +245,114 @@ make clean  # удалить build/
   `FunclerAffectedDirectoriesKey` (панели перезагружают затронутые каталоги) и
   `FunclerClipboardStateDidChangeNotification` (обновление cut-подсветки).
 
+## Ядро power-модулей (`src/core/power.h`, `src/core/power.c`) — этап 4A
+
+- `funcler_op_dir_size(path, ctrl, &logical, &disk, &items, &dirs)` — рекурсивный
+  обход `opendir/readdir/lstat` без перехода по симлинкам; `.`/`..` пропускаются,
+  проверки pause/cancel идут через `FunclerOpControl` (`-ECANCELED`). `logical`
+  суммирует `st_size` только регулярных файлов, `disk` — `st_blocks * 512` для всех
+  не-каталогов, `items` считает не-каталоги (включая симлинки), `dirs` — корень и
+  подкаталоги. Нечитаемые вложенные каталоги (`EACCES`/`EPERM`) пропускаются; ошибки
+  корня и прочие ошибки возвращаются как `-errno`, `-ENOTDIR` для не-каталога.
+- `funcler_dir_compare(left, right, out_left, out_right)` — сравнение снимков
+  каталогов за `O((N+M) log(N+M))`: временные массивы индексов сортируются `qsort_r`
+  по ASCII case-insensitive имени с точным case-sensitive tie-break, затем списки
+  сливаются. Статусы: `SAME`, `ONLY_HERE`, `NEWER`, `OLDER`, `DIFF_SIZE` (размер
+  имеет приоритет над mtime; для пары с разным mtime более новый элемент получает
+  `NEWER`, а более старый — `OLDER`). Выходные массивы выровнены по `entries`
+  соответствующего списка.
+- `funcler_batch_rename_plan(dir, old_names, count, options, out_new_names,
+  out_status)` — строит план по активным UTF-8 именам без обращения к диску для
+  генерации: режимы `FIND_REPLACE` (литеральная замена всех вхождений), `REGEX`
+  (POSIX ERE `regcomp`/`regexec`, замена первого совпадения, `&` и `\1`..`\9`),
+  `TEMPLATE` (`{name}` — имя без последнего расширения, `{ext}` — расширение без
+  точки, `{n}`, `{n:02d}`..`{n:06d}`; нумерация 1-based от `start_index`, `pad`
+  для `{n}`). Регистр: `KEEP`/`LOWER`/`UPPER` (ASCII). Пустые имена, `.`, `..`, `/`
+  и превышение `NAME_MAX` дают `INVALID`; совпадение старого и нового имени —
+  `UNCHANGED`; дубли новых имён и существующие на диске объекты вне batch (проверка
+  `lstat` + inode старых элементов для swap/case-only rename) — `COLLISION`.
+  Невалидный regex даёт `-EINVAL`, нехватка памяти — `-ENOMEM`. Освобождение —
+  `funcler_batch_rename_plan_free`.
+- `funcler_batch_rename_apply(dir, old_names, new_names, count, ctrl, cb, ctx)` —
+  двухфазное применение: точные совпадения пропускаются; фаза 1 переносит активные
+  элементы в уникальные `.funcler_tmp_<pid>_<idx>_<attempt>` через
+  `renamex_np(..., RENAME_EXCL)`, фаза 2 — из temp в финальные имена
+  (`renamex_np(..., RENAME_EXCL)`), что поддерживает swap и case-only rename на
+  case-insensitive APFS. При ошибке или отмене выполняется rollback уже
+  перемещённых элементов; прогресс отдаётся через `FunclerOpProgressCallback`.
+  Возврат: `0`, `-ECANCELED`, `-EINVAL` или `-errno`.
+- `funcler_search_walk(root, query, case_sensitive, include_hidden, ctrl, cb,
+  ctx)` — рекурсивный `opendir/readdir/lstat` без перехода по симлинкам; проверяет
+  подстроку имени (ASCII case-insensitive либо чувствительно к регистру), скрытые
+  элементы (`.`/`UF_HIDDEN`) при выключенном `include_hidden` не отдаёт и в скрытые
+  каталоги не заходит. Проверяет cancel/pause через `FunclerOpControl`, пропускает
+  нечитаемые подкаталоги (`EACCES`/`EPERM`), для каждого совпадения вызывает callback
+  с `FunclerSearchItem` (полный путь, относительный путь, имя, размер, mtime, is_dir).
+
+## UI power-функций (`src/ui/SearchController.*`, `BatchRenameController.*`, `PaneViewController.m`) — этап 4A
+
+- `SearchController` — `NSPanel` со style mask `Titled | Closable | UtilityWindow |
+  Resizable`, открывается для каталога активной панели. Содержит `NSSearchField`,
+  подпись корня, popup режимов `Spotlight (MDQuery)` / `Recursive walk`, чекбокс
+  `Include hidden`, кнопку `Stop`, таблицу `Name`/`Relative Path`/`Size`/`Modified`
+  и status label.
+  - Spotlight: `MDQueryCreate`, `MDQuerySetSearchScope` по корню,
+    `MDQueryExecute(..., kMDQueryWantsUpdates)`, наблюдение за
+    `kMDQueryDidFinishNotification`/`kMDQueryDidUpdateNotification` через
+    `NSNotificationCenter`. Чтение результатов идёт под
+    `MDQueryDisableUpdates`/`MDQueryEnableUpdates`, путь берётся через
+    `MDItemCopyAttribute(item, kMDItemPath)` с проверкой `NULL`; на закрытии/новом
+    поиске query останавливается (`MDQueryStop`) и освобождается (`CFRelease`),
+    observer снимается. Скрытые компоненты пути фильтруются при выключенном
+    `Include hidden`.
+  - Recursive walk: `funcler_search_walk` в глобальной GCD-очереди, отмена через
+    `FunclerOpControl`; результаты копятся в `SearchWalkState` и сбрасываются на
+    main queue батчами с троттлингом ~50 мс по `clock_gettime(CLOCK_MONOTONIC)`,
+    без `NSTimer`.
+  - Клавиши таблицы: `j`/`↓`, `k`/`↑` — навигация, `Enter` — закрыть панель и
+    reveal результата (активная панель переходит в родительский каталог и выделяет
+    элемент), `Space` — Quick Look через delegate-callback, `Esc` — закрыть.
+- `BatchRenameController` — `NSPanel` со style mask `Titled | Closable |
+  UtilityWindow | Resizable`, получает каталог и выбранные имена активной панели.
+  Элементы: popup режима (`Find & Replace`/`Regex`/`Template`), поля Find/Replace
+  или Template, `Start` (стартовый номер), `Pad`, popup `Case` (`Keep`/`lowercase`/
+  `UPPERCASE`), preview-таблица `Old Name`/`New Name`/`Status`, status label и
+  кнопки `Apply`/`Close`. Любое изменение полей/режима/регистра пересчитывает план
+  через `funcler_batch_rename_plan`; `INVALID`/`COLLISION` подсвечиваются красным,
+  `Apply` включён только при отсутствии ошибок и наличии хотя бы одного реального
+  изменения. Применение — в фоновой GCD-очереди через
+  `funcler_batch_rename_apply`, ошибки показываются `NSAlert`, успех отправляет
+  `FunclerFileOperationsDidFinishNotification` с `FunclerAffectedDirectoriesKey`
+  для обновления панелей; закрытие во время apply отменяет операцию.
+- `PaneViewController`:
+  - Кэш размеров каталогов: ключ — полный путь, значение — `logical`, `disk`,
+    `mtime`; сбрасывается при загрузке/перезагрузке/watcher-reload и завершении
+    файловых операций. `gs` считает выбранные каталоги, `gS` — все каталоги
+    текущей директории; расчёт идёт в глобальной GCD-очереди через
+    `funcler_op_dir_size` с отменой предыдущего `FunclerOpControl` при смене
+    каталога/новом расчёте. В колонке `Size` измеренный каталог показывается как
+    `~<size>` приглушённым цветом; при курсоре на нём статус добавляет
+    `Folder: ~<logical> logical, <disk> on disk`.
+  - Сравнение панелей: `gc` / `Cmd+Shift+D` / View → Compare Panes включает или
+    выключает overlay одновременно на обеих панелях; вызывается
+    `funcler_dir_compare`, строки получают метки `[ONLY]`, `[NEW]`, `[OLD]`,
+    `[SIZE]`, цвет текста и лёгкую tint-подсветку строки, а статус — сводку
+    `Compare: N only, N new, N old, N size`. Diff пересчитывается при загрузке и
+    сортировке панелей; `Esc` не выключает сравнение (только сбрасывает Vim-префикс,
+    выделение и cut-состояние).
+  - Терминал: `gt` / `Cmd+Return` / Tools → Open in Terminal запускает
+    `/usr/bin/open` через `NSTask` с argv (без shell). `NSUserDefaults` ключ
+    `FunclerTerminalApp` задаёт приложение; если он не задан и существует
+    `/Applications/Alacritty.app`, используется `open -n -a Alacritty --args
+    --working-directory <path>`, иначе `open -a Terminal <path>`.
+  - Новые методы/делегат: `toggleCompareWithOtherPane`,
+    `calculateSelectedFolderSizes`, `calculateAllFolderSizes`, `openInTerminal`,
+    `revealPath:` (pending reveal в async-загрузке), `selectedItemNames`;
+    `paneDidRequestSearch:`/`paneDidRequestBatchRename:` в `AppDelegate`.
+    `AppDelegate` владеет сильными ссылками на оба контроллера, реализует их
+    delegate-протоколы (reveal, Quick Look, возврат фокуса) и создаёт новые пункты
+    меню Tools/View.
+
 ## UI (`src/ui/PaneViewController.m`, `src/ui/main.m`) — этап 3
 
 - Таблица поддерживает multi-selection; отмеченные/текущие строки задают набор
@@ -257,6 +387,12 @@ make clean  # удалить build/
 | `:` / `Cmd+L` | фокус в поле пути (`Enter` — переход, `Esc` — отмена и назад) |
 | `.` / `Cmd+Shift+.` | показать/скрыть скрытые файлы |
 | `r` / `Cmd+R` | перезагрузить панель |
+| `Cmd+Shift+F` | открыть окно поиска для каталога активной панели |
+| `gs` | посчитать размеры выбранных каталогов |
+| `gS` | посчитать размеры всех каталогов текущей директории |
+| `gb` / `Cmd+Shift+B` | открыть Batch Rename для выбранных элементов |
+| `gc` / `Cmd+Shift+D` | включить/выключить сравнение левой и правой панелей |
+| `gt` / `Cmd+Return` | открыть текущий каталог в терминале |
 | `yy` / `Cmd+C` | скопировать выбранные пути в clipboard |
 | `dd` / `Cmd+X` | вырезать выбранные пути в clipboard |
 | `p` / `Cmd+V` | вставить в текущий каталог (Move после cut, иначе Copy) |
@@ -269,15 +405,17 @@ make clean  # удалить build/
 
 ## Сборка
 
-- `build/Funcler.app`: `vfs.c`, `watcher.c`, `ops.c` (C17), `PaneViewController.m`,
-  `FileOpsController.m`, `main.m` (ObjC/ARC) компилируются раздельно под `arm64` и
-  `x86_64` с
+- `build/Funcler.app`: `vfs.c`, `watcher.c`, `ops.c`, `power.c` (C17),
+  `PaneViewController.m`, `FileOpsController.m`, `SearchController.m`,
+  `BatchRenameController.m`, `main.m` (ObjC/ARC) компилируются раздельно под `arm64`
+  и `x86_64` с
   `-O2 -Wall -Wextra -Werror -Wno-deprecated-declarations -mmacosx-version-min=12.0`;
-  бинарники линкуются с `-framework AppKit -framework Foundation -framework Quartz`,
-  склеиваются `lipo -create` в `Contents/MacOS/Funcler`, `Info.plist` копируется в
-  `Contents/Info.plist`, в конце `codesign --force --deep --sign - build/Funcler.app`.
-- `build/funcler-test`: `bench_main.c`, `vfs.c`, `watcher.c`, `ops.c` собираются в
-  один нативный бинарник без `-arch`.
+  бинарники линкуются с `-framework AppKit -framework Foundation -framework Quartz
+  -framework CoreServices`, склеиваются `lipo -create` в
+  `Contents/MacOS/Funcler`, `Info.plist` копируется в `Contents/Info.plist`, в конце
+  `codesign --force --deep --sign - build/Funcler.app`.
+- `build/funcler-test`: `bench_main.c`, `vfs.c`, `watcher.c`, `ops.c`, `power.c`
+  собираются в один нативный бинарник без `-arch`.
 
 ## Ограничения текущей реализации
 
@@ -287,6 +425,15 @@ make clean  # удалить build/
   превышение вернёт `-ENAMETOOLONG`), `name_offset` — `uint32_t` (arena до 4 ГиБ).
 - `ERANGE` от `getattrlistbulk()` пробрасывается как `-ERANGE` без повторной попытки
   с буфером больше 64 КБ.
+- Сравнение имён, регистронезависимый поиск, regex и шаблоны работают в ASCII;
+  не-ASCII байты UTF-8 сравниваются как есть.
+- Spotlight-режим поиска зависит от индексации `mdfind`/Spotlight и может не
+  показывать ещё не проиндексированные файлы; recursive walk читает диск напрямую.
+- `funcler_op_dir_size` считает жёсткие ссылки как отдельные элементы, а `disk`
+  отражает выделенные блоки (`st_blocks * 512`), что на APFS-клонах/сжатии может
+  отличаться от округлённого Finder размера.
+- `gs`/`gS` считают размеры в фоне без прогресса по элементам и отменяются только
+  при новом расчёте, смене каталога или завершении/перезагрузке панели.
 
 ## Следующие этапы
 

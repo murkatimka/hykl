@@ -1,6 +1,7 @@
 #include "vfs.h"
 #include "watcher.h"
 #include "ops.h"
+#include "power.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -773,6 +774,469 @@ cleanup:
     return exit_code;
 }
 
+
+/* ---- power selftest ----------------------------------------------------- */
+
+#define POWER_CHECK(cond, msg)                                                        \
+    do {                                                                              \
+        if (!(cond)) {                                                                \
+            fprintf(stderr, "selftest(power): FAIL (line %d): %s\n", __LINE__, (msg)); \
+            goto cleanup;                                                             \
+        }                                                                             \
+    } while (0)
+
+typedef struct {
+    int count;
+    bool saw_report;
+    bool saw_notes;
+    bool saw_secret;
+    bool saw_dotfile;
+    char last_relative[256];
+    char last_name[256];
+} PowerSearchCapture;
+
+static void power_search_cb(const FunclerSearchItem *item, void *ctx)
+{
+    PowerSearchCapture *capture = (PowerSearchCapture *)ctx;
+    capture->count++;
+    if (item->name != NULL) {
+        snprintf(capture->last_name, sizeof(capture->last_name), "%s", item->name);
+        if (strcmp(item->name, "Report.txt") == 0) {
+            capture->saw_report = true;
+        }
+        if (strcmp(item->name, "notes.TXT") == 0) {
+            capture->saw_notes = true;
+        }
+        if (strcmp(item->name, "secret.txt") == 0) {
+            capture->saw_secret = true;
+        }
+        if (strcmp(item->name, ".dotfile") == 0) {
+            capture->saw_dotfile = true;
+        }
+    }
+    if (item->relative_path != NULL) {
+        snprintf(capture->last_relative, sizeof(capture->last_relative), "%s", item->relative_path);
+    }
+}
+
+static FunclerDiffStatus diff_status_for(const FunclerDirList *list,
+                                         const FunclerDiffStatus *status,
+                                         const char *name)
+{
+    size_t len = strlen(name);
+    for (size_t i = 0; i < list->count; i++) {
+        const FunclerEntry *e = &list->entries[i];
+        const char *n = funcler_entry_name(list, e);
+        if (n != NULL && (size_t)e->name_len == len && memcmp(n, name, len) == 0) {
+            return status[i];
+        }
+    }
+    return (FunclerDiffStatus)-1;
+}
+
+static int run_power_selftest(const char *parent)
+{
+    int exit_code = 1;
+    char root[PATH_MAX];
+    char path[PATH_MAX];
+    char path2[PATH_MAX];
+    char path3[PATH_MAX];
+    bool root_created = false;
+    bool outside_created = false;
+    FunclerOpControl ctrl;
+    bool ctrl_ready = false;
+    FunclerDirList left;
+    FunclerDirList right;
+    memset(&left, 0, sizeof(left));
+    memset(&right, 0, sizeof(right));
+
+    if (snprintf(root, sizeof(root), "%s/power", parent) >= (int)sizeof(root)) {
+        return 1;
+    }
+    if (funcler_op_mkdir(root) != 0) {
+        fprintf(stderr, "selftest(power): cannot create %s\n", root);
+        return 1;
+    }
+    root_created = true;
+
+    if (funcler_op_control_init(&ctrl) != 0) {
+        fprintf(stderr, "selftest(power): control init failed\n");
+        goto cleanup;
+    }
+    ctrl_ready = true;
+
+    /* Directory size: nested files, symlink outside must not be followed. */
+    {
+        char size_dir[PATH_MAX];
+        char sub_dir[PATH_MAX];
+        char outside[PATH_MAX];
+        char link_path[PATH_MAX];
+        snprintf(size_dir, sizeof(size_dir), "%s/size", root);
+        snprintf(sub_dir, sizeof(sub_dir), "%s/size/sub", root);
+        snprintf(outside, sizeof(outside), "%s/outside.bin", root);
+        snprintf(link_path, sizeof(link_path), "%s/size/link_out", root);
+        POWER_CHECK(funcler_op_mkdir(size_dir) == 0 && funcler_op_mkdir(sub_dir) == 0,
+                    "cannot create dir size tree");
+        char big[2048];
+        memset(big, 'X', sizeof(big) - 1);
+        big[sizeof(big) - 1] = '\0';
+        snprintf(path, sizeof(path), "%s/size/a.bin", root);
+        snprintf(path2, sizeof(path2), "%s/size/sub/b.bin", root);
+        POWER_CHECK(write_file(path, "0123456789") == 0 && write_file(path2, "abcdefghijklmnopqrst") == 0,
+                    "cannot create size files");
+        POWER_CHECK(write_file(outside, big) == 0, "cannot create outside symlink target");
+        outside_created = true;
+        POWER_CHECK(symlink("../outside.bin", link_path) == 0, "cannot create outside symlink");
+        uint64_t logical = 0;
+        uint64_t disk = 0;
+        uint64_t items = 0;
+        uint64_t dirs = 0;
+        int rc = funcler_op_dir_size(size_dir, &ctrl, &logical, &disk, &items, &dirs);
+        POWER_CHECK(rc == 0, "dir_size failed");
+        POWER_CHECK(logical == 30, "logical bytes must exclude symlink target");
+        POWER_CHECK(items == 3, "items must count two files and one symlink");
+        POWER_CHECK(dirs == 2, "dirs must count root and subdirectory");
+        POWER_CHECK(disk >= 30, "disk bytes must be sane");
+        POWER_CHECK(funcler_op_dir_size("/nonexistent/funcler-power", &ctrl, &logical, &disk,
+                                        &items, &dirs) == -ENOENT,
+                    "dir_size must fail on missing path");
+        FunclerOpControl cancel_ctrl;
+        POWER_CHECK(funcler_op_control_init(&cancel_ctrl) == 0, "cancel control init failed");
+        funcler_op_control_cancel(&cancel_ctrl);
+        rc = funcler_op_dir_size(size_dir, &cancel_ctrl, &logical, &disk, &items, &dirs);
+        funcler_op_control_destroy(&cancel_ctrl);
+        POWER_CHECK(rc == -ECANCELED, "cancelled dir_size must return -ECANCELED");
+    }
+
+    /* Directory comparison: SAME, ONLY_HERE, NEWER, OLDER, DIFF_SIZE. */
+    {
+        char cmp_left[PATH_MAX];
+        char cmp_right[PATH_MAX];
+        snprintf(cmp_left, sizeof(cmp_left), "%s/cmp_left", root);
+        snprintf(cmp_right, sizeof(cmp_right), "%s/cmp_right", root);
+        POWER_CHECK(funcler_op_mkdir(cmp_left) == 0 && funcler_op_mkdir(cmp_right) == 0,
+                    "cannot create compare dirs");
+        const char *left_names[] = { "same.txt", "newer.txt", "older.txt", "diff.txt", "only_left.txt" };
+        const char *right_names[] = { "same.txt", "newer.txt", "older.txt", "diff.txt", "only_right.txt" };
+        for (size_t i = 0; i < 5; i++) {
+            snprintf(path, sizeof(path), "%s/%s", cmp_left, left_names[i]);
+            POWER_CHECK(write_file(path, i == 3 ? "123" : "1234") == 0, "cannot create left cmp file");
+            snprintf(path2, sizeof(path2), "%s/%s", cmp_right, right_names[i]);
+            POWER_CHECK(write_file(path2, "12345") == 0, "cannot create right cmp file");
+        }
+        POWER_CHECK(funcler_dir_read(cmp_left, &left) == 0 && funcler_dir_read(cmp_right, &right) == 0,
+                    "cannot read compare dirs");
+        FunclerEntry *e = (FunclerEntry *)find_entry(&left, "same.txt");
+        FunclerEntry *er = (FunclerEntry *)find_entry(&right, "same.txt");
+        POWER_CHECK(e != NULL && er != NULL, "missing same entry");
+        e->size = 4; e->mtime_sec = 100; er->size = 4; er->mtime_sec = 100;
+        e = (FunclerEntry *)find_entry(&left, "newer.txt");
+        er = (FunclerEntry *)find_entry(&right, "newer.txt");
+        POWER_CHECK(e != NULL && er != NULL, "missing newer entry");
+        e->size = 4; e->mtime_sec = 500; er->size = 4; er->mtime_sec = 100;
+        e = (FunclerEntry *)find_entry(&left, "older.txt");
+        er = (FunclerEntry *)find_entry(&right, "older.txt");
+        POWER_CHECK(e != NULL && er != NULL, "missing older entry");
+        e->size = 4; e->mtime_sec = 100; er->size = 4; er->mtime_sec = 500;
+        e = (FunclerEntry *)find_entry(&left, "diff.txt");
+        er = (FunclerEntry *)find_entry(&right, "diff.txt");
+        POWER_CHECK(e != NULL && er != NULL, "missing diff entry");
+        e->size = 3; e->mtime_sec = 100; er->size = 5; er->mtime_sec = 100;
+        FunclerDiffStatus *left_st = calloc(left.count, sizeof(FunclerDiffStatus));
+        FunclerDiffStatus *right_st = calloc(right.count, sizeof(FunclerDiffStatus));
+        POWER_CHECK(left_st != NULL && right_st != NULL, "cannot allocate diff status arrays");
+        int rc = funcler_dir_compare(&left, &right, left_st, right_st);
+        POWER_CHECK(rc == 0, "dir_compare failed");
+        POWER_CHECK(diff_status_for(&left, left_st, "same.txt") == FUNCLER_DIFF_SAME,
+                    "same status mismatch");
+        POWER_CHECK(diff_status_for(&right, right_st, "same.txt") == FUNCLER_DIFF_SAME,
+                    "right same status mismatch");
+        POWER_CHECK(diff_status_for(&left, left_st, "newer.txt") == FUNCLER_DIFF_NEWER,
+                    "newer status mismatch");
+        POWER_CHECK(diff_status_for(&right, right_st, "newer.txt") == FUNCLER_DIFF_OLDER,
+                    "right newer status mismatch");
+        POWER_CHECK(diff_status_for(&left, left_st, "older.txt") == FUNCLER_DIFF_OLDER,
+                    "older status mismatch");
+        POWER_CHECK(diff_status_for(&right, right_st, "older.txt") == FUNCLER_DIFF_NEWER,
+                    "right older status mismatch");
+        POWER_CHECK(diff_status_for(&left, left_st, "diff.txt") == FUNCLER_DIFF_DIFF_SIZE,
+                    "diff size status mismatch");
+        POWER_CHECK(diff_status_for(&left, left_st, "only_left.txt") == FUNCLER_DIFF_ONLY_HERE,
+                    "only-left status mismatch");
+        POWER_CHECK(diff_status_for(&right, right_st, "only_left.txt") == (FunclerDiffStatus)-1,
+                    "only-left must not be in right statuses");
+        POWER_CHECK(diff_status_for(&right, right_st, "only_right.txt") == FUNCLER_DIFF_ONLY_HERE,
+                    "only-right status mismatch");
+        POWER_CHECK(funcler_dir_compare(NULL, &right, left_st, right_st) == -EINVAL,
+                    "dir_compare must reject NULL");
+        free(left_st);
+        free(right_st);
+    }
+
+    /* Batch rename: find/replace, regex, template, invalid, collision, swap, case. */
+    {
+        char batch_dir[PATH_MAX];
+        snprintf(batch_dir, sizeof(batch_dir), "%s/batch", root);
+        POWER_CHECK(funcler_op_mkdir(batch_dir) == 0, "cannot create batch dir");
+
+        /* FIND_REPLACE + apply */
+        char find_dir[PATH_MAX];
+        snprintf(find_dir, sizeof(find_dir), "%s/find", batch_dir);
+        POWER_CHECK(funcler_op_mkdir(find_dir) == 0, "cannot create find dir");
+        snprintf(path, sizeof(path), "%s/a.txt", find_dir);
+        snprintf(path2, sizeof(path2), "%s/b.txt", find_dir);
+        POWER_CHECK(write_file(path, "AAA") == 0 && write_file(path2, "BBB") == 0,
+                    "cannot create find files");
+        const char *find_old[] = { "a.txt", "b.txt" };
+        char *find_new[2] = { NULL, NULL };
+        FunclerBatchRenameStatus find_status[2];
+        FunclerBatchRenameOptions opt;
+        memset(&opt, 0, sizeof(opt));
+        opt.mode = FUNCLER_BATCH_MODE_FIND_REPLACE;
+        opt.find = "a";
+        opt.replace = "x";
+        opt.start_index = 1;
+        int rc = funcler_batch_rename_plan(find_dir, find_old, 2, &opt, find_new, find_status);
+        POWER_CHECK(rc == 0, "find plan failed");
+        POWER_CHECK(strcmp(find_new[0], "x.txt") == 0 && find_status[0] == FUNCLER_BATCH_STATUS_OK,
+                    "find replacement result mismatch");
+        POWER_CHECK(strcmp(find_new[1], "b.txt") == 0 && find_status[1] == FUNCLER_BATCH_STATUS_UNCHANGED,
+                    "find unchanged mismatch");
+        const char *find_new_const[2] = { find_new[0], find_new[1] };
+        rc = funcler_batch_rename_apply(find_dir, find_old, find_new_const, 2, &ctrl, NULL, NULL);
+        POWER_CHECK(rc == 0, "find apply failed");
+        snprintf(path, sizeof(path), "%s/x.txt", find_dir);
+        snprintf(path2, sizeof(path2), "%s/a.txt", find_dir);
+        POWER_CHECK(file_equals(path, "AAA") && !path_exists(path2), "find apply result wrong");
+        funcler_batch_rename_plan_free(find_new, 2);
+
+        /* REGEX with backreference + apply */
+        char regex_dir[PATH_MAX];
+        snprintf(regex_dir, sizeof(regex_dir), "%s/regex", batch_dir);
+        POWER_CHECK(funcler_op_mkdir(regex_dir) == 0, "cannot create regex dir");
+        snprintf(path, sizeof(path), "%s/img_01.jpg", regex_dir);
+        snprintf(path2, sizeof(path2), "%s/img_02.jpg", regex_dir);
+        POWER_CHECK(write_file(path, "one") == 0 && write_file(path2, "two") == 0,
+                    "cannot create regex files");
+        const char *regex_old[] = { "img_01.jpg", "img_02.jpg" };
+        char *regex_new[2] = { NULL, NULL };
+        FunclerBatchRenameStatus regex_status[2];
+        memset(&opt, 0, sizeof(opt));
+        opt.mode = FUNCLER_BATCH_MODE_REGEX;
+        opt.find = "img_([0-9]+)";
+        opt.replace = "photo_\\1";
+        opt.start_index = 1;
+        rc = funcler_batch_rename_plan(regex_dir, regex_old, 2, &opt, regex_new, regex_status);
+        POWER_CHECK(rc == 0, "regex plan failed");
+        POWER_CHECK(strcmp(regex_new[0], "photo_01.jpg") == 0 && regex_status[0] == FUNCLER_BATCH_STATUS_OK,
+                    "regex replacement mismatch");
+        POWER_CHECK(strcmp(regex_new[1], "photo_02.jpg") == 0 && regex_status[1] == FUNCLER_BATCH_STATUS_OK,
+                    "regex replacement mismatch 2");
+        const char *regex_new_const[2] = { regex_new[0], regex_new[1] };
+        rc = funcler_batch_rename_apply(regex_dir, regex_old, regex_new_const, 2, &ctrl, NULL, NULL);
+        POWER_CHECK(rc == 0, "regex apply failed");
+        snprintf(path, sizeof(path), "%s/photo_01.jpg", regex_dir);
+        POWER_CHECK(file_equals(path, "one"), "regex apply result wrong");
+        funcler_batch_rename_plan_free(regex_new, 2);
+
+        /* TEMPLATE {name}_{n:03d}.{ext} */
+        char tpl_dir[PATH_MAX];
+        snprintf(tpl_dir, sizeof(tpl_dir), "%s/template", batch_dir);
+        POWER_CHECK(funcler_op_mkdir(tpl_dir) == 0, "cannot create template dir");
+        snprintf(path, sizeof(path), "%s/alpha.txt", tpl_dir);
+        snprintf(path2, sizeof(path2), "%s/beta.txt", tpl_dir);
+        POWER_CHECK(write_file(path, "alpha") == 0 && write_file(path2, "beta") == 0,
+                    "cannot create template files");
+        const char *tpl_old[] = { "alpha.txt", "beta.txt" };
+        char *tpl_new[2] = { NULL, NULL };
+        FunclerBatchRenameStatus tpl_status[2];
+        memset(&opt, 0, sizeof(opt));
+        opt.mode = FUNCLER_BATCH_MODE_TEMPLATE;
+        opt.template_str = "{name}_{n:03d}.{ext}";
+        opt.start_index = 2;
+        rc = funcler_batch_rename_plan(tpl_dir, tpl_old, 2, &opt, tpl_new, tpl_status);
+        POWER_CHECK(rc == 0, "template plan failed");
+        POWER_CHECK(strcmp(tpl_new[0], "alpha_002.txt") == 0 && tpl_status[0] == FUNCLER_BATCH_STATUS_OK,
+                    "template substitution mismatch");
+        POWER_CHECK(strcmp(tpl_new[1], "beta_003.txt") == 0 && tpl_status[1] == FUNCLER_BATCH_STATUS_OK,
+                    "template substitution mismatch 2");
+        opt.case_mode = FUNCLER_CASE_UPPER;
+        char *upper_new[2] = { NULL, NULL };
+        rc = funcler_batch_rename_plan(tpl_dir, tpl_old, 2, &opt, upper_new, tpl_status);
+        POWER_CHECK(rc == 0 && strcmp(upper_new[0], "ALPHA_002.TXT") == 0,
+                    "template uppercase mismatch");
+        funcler_batch_rename_plan_free(upper_new, 2);
+        const char *tpl_new_const[2] = { tpl_new[0], tpl_new[1] };
+        rc = funcler_batch_rename_apply(tpl_dir, tpl_old, tpl_new_const, 2, &ctrl, NULL, NULL);
+        POWER_CHECK(rc == 0, "template apply failed");
+        snprintf(path, sizeof(path), "%s/beta_003.txt", tpl_dir);
+        POWER_CHECK(file_equals(path, "beta"), "template apply result wrong");
+        funcler_batch_rename_plan_free(tpl_new, 2);
+
+        /* INVALID and COLLISION detection */
+        char bad_dir[PATH_MAX];
+        snprintf(bad_dir, sizeof(bad_dir), "%s/bad", batch_dir);
+        POWER_CHECK(funcler_op_mkdir(bad_dir) == 0, "cannot create bad dir");
+        snprintf(path, sizeof(path), "%s/one.txt", bad_dir);
+        snprintf(path2, sizeof(path2), "%s/two.txt", bad_dir);
+        snprintf(path3, sizeof(path3), "%s/existing.txt", bad_dir);
+        POWER_CHECK(write_file(path, "1") == 0 && write_file(path2, "2") == 0 &&
+                        write_file(path3, "3") == 0,
+                    "cannot create bad files");
+        const char *bad_old[] = { "one.txt" };
+        char *bad_new[1] = { NULL };
+        FunclerBatchRenameStatus bad_status[1];
+        memset(&opt, 0, sizeof(opt));
+        opt.mode = FUNCLER_BATCH_MODE_TEMPLATE;
+        opt.template_str = "sub/name";
+        rc = funcler_batch_rename_plan(bad_dir, bad_old, 1, &opt, bad_new, bad_status);
+        POWER_CHECK(rc == 0 && bad_status[0] == FUNCLER_BATCH_STATUS_INVALID,
+                    "slash name must be INVALID");
+        funcler_batch_rename_plan_free(bad_new, 1);
+
+        const char *coll_old[] = { "one.txt" };
+        char *coll_new[1] = { NULL };
+        FunclerBatchRenameStatus coll_status[1];
+        memset(&opt, 0, sizeof(opt));
+        opt.mode = FUNCLER_BATCH_MODE_FIND_REPLACE;
+        opt.find = "one";
+        opt.replace = "existing";
+        rc = funcler_batch_rename_plan(bad_dir, coll_old, 1, &opt, coll_new, coll_status);
+        POWER_CHECK(rc == 0 && coll_status[0] == FUNCLER_BATCH_STATUS_COLLISION,
+                    "existing on-disk file must be COLLISION");
+        funcler_batch_rename_plan_free(coll_new, 1);
+
+        const char *dup_old[] = { "one.txt", "two.txt" };
+        char *dup_new[2] = { NULL, NULL };
+        FunclerBatchRenameStatus dup_status[2];
+        memset(&opt, 0, sizeof(opt));
+        opt.mode = FUNCLER_BATCH_MODE_TEMPLATE;
+        opt.template_str = "same.txt";
+        rc = funcler_batch_rename_plan(bad_dir, dup_old, 2, &opt, dup_new, dup_status);
+        POWER_CHECK(rc == 0 && dup_status[0] == FUNCLER_BATCH_STATUS_COLLISION &&
+                        dup_status[1] == FUNCLER_BATCH_STATUS_COLLISION,
+                    "duplicate batch names must be COLLISION");
+        funcler_batch_rename_plan_free(dup_new, 2);
+
+        /* Swap names a.txt <-> b.txt */
+        char swap_dir[PATH_MAX];
+        snprintf(swap_dir, sizeof(swap_dir), "%s/swap", batch_dir);
+        POWER_CHECK(funcler_op_mkdir(swap_dir) == 0, "cannot create swap dir");
+        snprintf(path, sizeof(path), "%s/a.txt", swap_dir);
+        snprintf(path2, sizeof(path2), "%s/b.txt", swap_dir);
+        POWER_CHECK(write_file(path, "AAA") == 0 && write_file(path2, "BBB") == 0,
+                    "cannot create swap files");
+        const char *swap_old[] = { "a.txt", "b.txt" };
+        const char *swap_new[] = { "b.txt", "a.txt" };
+        rc = funcler_batch_rename_apply(swap_dir, swap_old, swap_new, 2, &ctrl, NULL, NULL);
+        POWER_CHECK(rc == 0, "swap apply failed");
+        snprintf(path, sizeof(path), "%s/a.txt", swap_dir);
+        snprintf(path2, sizeof(path2), "%s/b.txt", swap_dir);
+        POWER_CHECK(file_equals(path, "BBB") && file_equals(path2, "AAA"),
+                    "swap apply result wrong");
+
+        /* Case-only rename mix.txt -> MIX.txt */
+        char case_dir[PATH_MAX];
+        snprintf(case_dir, sizeof(case_dir), "%s/case", batch_dir);
+        POWER_CHECK(funcler_op_mkdir(case_dir) == 0, "cannot create case dir");
+        snprintf(path, sizeof(path), "%s/mix.txt", case_dir);
+        POWER_CHECK(write_file(path, "MiX") == 0, "cannot create case file");
+        const char *case_old[] = { "mix.txt" };
+        const char *case_new[] = { "MIX.txt" };
+        rc = funcler_batch_rename_apply(case_dir, case_old, case_new, 1, &ctrl, NULL, NULL);
+        POWER_CHECK(rc == 0, "case-only rename failed");
+        FunclerDirList case_list;
+        memset(&case_list, 0, sizeof(case_list));
+        POWER_CHECK(funcler_dir_read(case_dir, &case_list) == 0, "cannot read case dir");
+        POWER_CHECK(find_entry(&case_list, "MIX.txt") != NULL &&
+                        find_entry(&case_list, "mix.txt") == NULL,
+                    "case-only rename result wrong");
+        funcler_dir_free(&case_list);
+        snprintf(path, sizeof(path), "%s/MIX.txt", case_dir);
+        POWER_CHECK(file_equals(path, "MiX"), "case-only rename content lost");
+    }
+
+    /* Recursive search fallback. */
+    {
+        char search_dir[PATH_MAX];
+        snprintf(search_dir, sizeof(search_dir), "%s/search", root);
+        snprintf(path, sizeof(path), "%s/search/sub", root);
+        snprintf(path2, sizeof(path2), "%s/search/.hidden", root);
+        POWER_CHECK(funcler_op_mkdir(search_dir) == 0 && funcler_op_mkdir(path) == 0 &&
+                        funcler_op_mkdir(path2) == 0,
+                    "cannot create search dirs");
+        char file_path[PATH_MAX];
+        snprintf(file_path, sizeof(file_path), "%s/Report.txt", search_dir);
+        POWER_CHECK(write_file(file_path, "report") == 0, "cannot create Report.txt");
+        snprintf(file_path, sizeof(file_path), "%s/sub/notes.TXT", search_dir);
+        POWER_CHECK(write_file(file_path, "notes") == 0, "cannot create notes.TXT");
+        snprintf(file_path, sizeof(file_path), "%s/sub/.dotfile", search_dir);
+        POWER_CHECK(write_file(file_path, ".dot") == 0, "cannot create .dotfile");
+        snprintf(file_path, sizeof(file_path), "%s/.hidden/secret.txt", search_dir);
+        POWER_CHECK(write_file(file_path, "secret") == 0, "cannot create secret.txt");
+        snprintf(file_path, sizeof(file_path), "%s/sub/loop", search_dir);
+        POWER_CHECK(symlink(search_dir, file_path) == 0, "cannot create search symlink loop");
+
+        PowerSearchCapture capture;
+        memset(&capture, 0, sizeof(capture));
+        int rc = funcler_search_walk(search_dir, "report", false, false, &ctrl, power_search_cb, &capture);
+        POWER_CHECK(rc == 0 && capture.saw_report && capture.count == 1, "search report failed");
+        POWER_CHECK(strcmp(capture.last_relative, "Report.txt") == 0, "search relative path wrong");
+
+        memset(&capture, 0, sizeof(capture));
+        rc = funcler_search_walk(search_dir, "REPORT", true, false, &ctrl, power_search_cb, &capture);
+        POWER_CHECK(rc == 0 && capture.count == 0, "case-sensitive search must not match REPORT");
+        rc = funcler_search_walk(search_dir, "REPORT", false, false, &ctrl, power_search_cb, &capture);
+        POWER_CHECK(rc == 0 && capture.saw_report, "case-insensitive search failed");
+
+        memset(&capture, 0, sizeof(capture));
+        rc = funcler_search_walk(search_dir, "notes", true, false, &ctrl, power_search_cb, &capture);
+        POWER_CHECK(rc == 0 && capture.saw_notes && capture.count == 1, "search notes failed");
+
+        memset(&capture, 0, sizeof(capture));
+        rc = funcler_search_walk(search_dir, "secret", false, false, &ctrl, power_search_cb, &capture);
+        POWER_CHECK(rc == 0 && capture.count == 0 && !capture.saw_secret,
+                    "hidden files must be skipped when include_hidden is false");
+        rc = funcler_search_walk(search_dir, "secret", false, true, &ctrl, power_search_cb, &capture);
+        POWER_CHECK(rc == 0 && capture.saw_secret, "include_hidden must descend into hidden dirs");
+
+        memset(&capture, 0, sizeof(capture));
+        rc = funcler_search_walk(search_dir, "dotfile", false, false, &ctrl, power_search_cb, &capture);
+        POWER_CHECK(rc == 0 && capture.count == 0, "hidden dotfile must be skipped");
+        rc = funcler_search_walk(search_dir, "dotfile", false, true, &ctrl, power_search_cb, &capture);
+        POWER_CHECK(rc == 0 && capture.saw_dotfile, "hidden dotfile must be found when included");
+
+        FunclerOpControl cancel_ctrl;
+        POWER_CHECK(funcler_op_control_init(&cancel_ctrl) == 0, "search cancel control init failed");
+        funcler_op_control_cancel(&cancel_ctrl);
+        memset(&capture, 0, sizeof(capture));
+        rc = funcler_search_walk(search_dir, "", false, true, &cancel_ctrl, power_search_cb, &capture);
+        funcler_op_control_destroy(&cancel_ctrl);
+        POWER_CHECK(rc == -ECANCELED && capture.count == 0,
+                    "cancelled search must return -ECANCELED immediately");
+        POWER_CHECK(funcler_search_walk(NULL, "x", false, false, &ctrl, power_search_cb, &capture) == -EINVAL,
+                    "search must reject NULL root");
+    }
+
+    exit_code = 0;
+
+cleanup:
+    funcler_dir_free(&left);
+    funcler_dir_free(&right);
+    if (ctrl_ready) {
+        funcler_op_control_destroy(&ctrl);
+    }
+    if (root_created) {
+        funcler_op_delete_recursive(root, NULL, NULL, NULL);
+    }
+    if (outside_created) {
+        char outside[PATH_MAX];
+        snprintf(outside, sizeof(outside), "%s/outside.bin", root);
+        unlink(outside);
+    }
+    return exit_code;
+}
+
 static int run_selftest(void)
 {
     int exit_code = 1;
@@ -968,6 +1432,7 @@ static int run_selftest(void)
                    "NULL query must yield zero matches");
 
     SELFTEST_CHECK(run_ops_selftest(dir) == 0, "operations selftest failed");
+    SELFTEST_CHECK(run_power_selftest(dir) == 0, "power selftest failed");
 
     ok = true;
 

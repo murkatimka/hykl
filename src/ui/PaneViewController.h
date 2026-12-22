@@ -11,6 +11,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)paneDidRequestFocusLeftPane:(PaneViewController *)pane;
 - (void)paneDidRequestFocusRightPane:(PaneViewController *)pane;
 - (void)paneDidRequestQuickLook:(PaneViewController *)pane;
+- (void)paneDidRequestSearch:(PaneViewController *)pane;
+- (void)paneDidRequestBatchRename:(PaneViewController *)pane;
 @end
 
 /* One file-manager pane: path field, live filter, virtualized table,
@@ -45,6 +47,13 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)copySelectedToOtherPane;
 - (void)moveSelectedToOtherPane;
 
+/* Power features (Stage 4A). */
+- (void)toggleCompareWithOtherPane;
+- (void)calculateSelectedFolderSizes;
+- (void)calculateAllFolderSizes;
+- (void)openInTerminal;
+- (void)revealPath:(NSString *)path;
+- (NSArray<NSString *> *)selectedItemNames;
 
 @end
 

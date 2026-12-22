@@ -8,6 +8,7 @@
 #import <unistd.h>
 
 #import "FileOpsController.h"
+#import "power.h"
 #import "vfs.h"
 
 @protocol FunclerTableViewEvents <NSObject>
@@ -74,12 +75,25 @@
 
 @end
 
-static NSString *FunclerFormatSize(const FunclerEntry *entry)
+@interface FunclerTableRowView : NSTableRowView
+@property (nonatomic, strong, nullable) NSColor *tintColor;
+@end
+
+@implementation FunclerTableRowView
+
+- (void)drawBackgroundInRect:(NSRect)dirtyRect
 {
-    if (entry->type == FUNCLER_ENTRY_DIR) {
-        return @"\u2014";
+    [super drawBackgroundInRect:dirtyRect];
+    if (self.tintColor != nil) {
+        [self.tintColor setFill];
+        NSRectFillUsingOperation(dirtyRect, NSCompositingOperationSourceOver);
     }
-    uint64_t bytes = entry->size;
+}
+
+@end
+
+static NSString *FunclerFormatByteCount(uint64_t bytes)
+{
     if (bytes < 1024ULL) {
         return [NSString stringWithFormat:@"%llu B", (unsigned long long)bytes];
     }
@@ -91,6 +105,14 @@ static NSString *FunclerFormatSize(const FunclerEntry *entry)
         return [NSString stringWithFormat:@"%.1f MB", value / (1024.0 * 1024.0)];
     }
     return [NSString stringWithFormat:@"%.1f GB", value / (1024.0 * 1024.0 * 1024.0)];
+}
+
+static NSString *FunclerFormatSize(const FunclerEntry *entry)
+{
+    if (entry->type == FUNCLER_ENTRY_DIR) {
+        return @"\u2014";
+    }
+    return FunclerFormatByteCount(entry->size);
 }
 
 static NSString *FunclerFormatDate(int64_t seconds)
@@ -115,6 +137,9 @@ static NSString *FunclerFormatDate(int64_t seconds)
     uint32_t *_filteredIndices;
     size_t _filteredCapacity;
     size_t _filteredCount;
+    FunclerDiffStatus *_diffStatus;
+    size_t _diffStatusCount;
+    FunclerOpControl *_sizeControl;
 }
 
 @property (nonatomic, assign) uint64_t loadGeneration;
@@ -137,6 +162,11 @@ static NSString *FunclerFormatDate(int64_t seconds)
 @property (nonatomic, assign) NSInteger cursorRow;
 @property (nonatomic, copy) NSString *pendingPrefix;
 @property (nonatomic, assign) BOOL updatingSelection;
+@property (nonatomic, assign) BOOL compareEnabled;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSDictionary *> *folderSizeCache;
+@property (nonatomic, assign) uint64_t sizeGeneration;
+@property (nonatomic, copy, nullable) NSString *pendingRevealDirectory;
+@property (nonatomic, copy, nullable) NSString *pendingRevealName;
 
 - (void)loadPath:(NSString *)path;
 - (void)finishLoadingList:(FunclerDirList)list
@@ -154,6 +184,16 @@ static NSString *FunclerFormatDate(int64_t seconds)
 - (void)syncTableSelection;
 - (void)updateCutAppearance;
 - (void)applyCutAppearanceToRowView:(NSTableRowView *)rowView row:(NSInteger)row;
+- (void)clearDiff;
+- (void)recomputeOwnDiff;
+- (FunclerDiffStatus)diffStatusForEntry:(const FunclerEntry *)entry;
+- (NSString *)diffLabelForStatus:(FunclerDiffStatus)status;
+- (NSColor *)diffColorForStatus:(FunclerDiffStatus)status;
+- (void)cancelSizeTask;
+- (NSDictionary *)cachedSizeForEntry:(const FunclerEntry *)entry name:(NSString *)name;
+- (void)calculateFolderSizesForNames:(NSArray<NSString *> *)names mtimes:(NSDictionary *)mtimes;
+- (void)requestSearch;
+- (void)requestBatchRename;
 - (void)handleFileOpsFinished:(NSNotification *)notification;
 - (void)handleClipboardChanged:(NSNotification *)notification;
 - (NSArray<NSString *> *)actionPaths;
@@ -205,6 +245,12 @@ static NSString *FunclerFormatDate(int64_t seconds)
         _filteredIndices = NULL;
         _filteredCapacity = 0;
         _filteredCount = 0;
+        _diffStatus = NULL;
+        _diffStatusCount = 0;
+        _sizeControl = NULL;
+        _compareEnabled = NO;
+        _sizeGeneration = 0;
+        _folderSizeCache = [NSMutableDictionary dictionary];
         _loadGeneration = 0;
         _watcherGeneration = 0;
         _iconCache = [NSMutableDictionary dictionary];
@@ -235,9 +281,16 @@ static NSString *FunclerFormatDate(int64_t seconds)
         _watcherSource = nil;
         dispatch_source_cancel(source);
     }
+    if (_sizeControl != NULL) {
+        funcler_op_control_cancel(_sizeControl);
+        _sizeControl = NULL;
+    }
     funcler_dir_free(&_dirList);
     free(_filteredIndices);
     _filteredIndices = NULL;
+    free(_diffStatus);
+    _diffStatus = NULL;
+    _diffStatusCount = 0;
 }
 
 - (void)loadView
@@ -448,6 +501,12 @@ static NSString *FunclerFormatDate(int64_t seconds)
     if (pathChanged && self.tableView != nil) {
         [self clearList];
     }
+    [self.folderSizeCache removeAllObjects];
+    [self cancelSizeTask];
+    if (self.pendingRevealDirectory != nil && ![self.pendingRevealDirectory isEqualToString:path]) {
+        self.pendingRevealDirectory = nil;
+        self.pendingRevealName = nil;
+    }
     self.currentPath = [path copy];
     self.pathField.stringValue = self.currentPath;
     self.lastError = 0;
@@ -502,18 +561,38 @@ static NSString *FunclerFormatDate(int64_t seconds)
         funcler_dir_free(&list);
         [self clearList];
         self.lastError = error;
+        if (self.pendingRevealDirectory != nil && [self.pendingRevealDirectory isEqualToString:path]) {
+            self.pendingRevealDirectory = nil;
+            self.pendingRevealName = nil;
+        }
         [self stopWatcher];
+        if (self.compareEnabled && self.otherPane != nil && self.otherPane != self
+            && self.otherPane.compareEnabled) {
+            PaneViewController *other = self.otherPane;
+            [other recomputeOwnDiff];
+            [other reloadTablePreservingSelection];
+            [other updateCutAppearance];
+        }
         [self updateStatus];
         return;
     }
     if (key != self.sortKey || ascending != self.sortAscending) {
         funcler_dir_sort(&list, self.sortKey, self.sortAscending, true);
     }
-    NSString *selectedName = [self selectedEntryName];
+    NSString *selectedName = nil;
+    if (self.pendingRevealDirectory != nil && [self.pendingRevealDirectory isEqualToString:path]) {
+        selectedName = self.pendingRevealName;
+        self.pendingRevealDirectory = nil;
+        self.pendingRevealName = nil;
+    } else {
+        selectedName = [self selectedEntryName];
+    }
     funcler_dir_free(&_dirList);
+    [self clearDiff];
     _dirList = list;
     self.lastError = 0;
     [self recomputeFilter];
+    [self recomputeOwnDiff];
     [self.tableView reloadData];
     [self updateCutAppearance];
     if (selectedName != nil) {
@@ -522,11 +601,20 @@ static NSString *FunclerFormatDate(int64_t seconds)
         [self clearSelectionState];
     }
     [self updateStatus];
+    if (self.compareEnabled && self.otherPane != nil && self.otherPane != self
+        && self.otherPane.compareEnabled) {
+        PaneViewController *other = self.otherPane;
+        [other recomputeOwnDiff];
+        [other.tableView reloadData];
+        [other updateCutAppearance];
+        [other updateStatus];
+    }
 }
 
 - (void)clearList
 {
     funcler_dir_free(&_dirList);
+    [self clearDiff];
     _filteredCount = 0;
     self.pendingPrefix = @"";
     [self.tableView reloadData];
@@ -590,6 +678,15 @@ static NSString *FunclerFormatDate(int64_t seconds)
         : @"";
     BOOL cut = fullPath.length > 0 && [[FileOpsController sharedController] isPathCut:fullPath];
     rowView.alphaValue = cut ? 0.4 : 1.0;
+    if ([rowView isKindOfClass:[FunclerTableRowView class]]) {
+        FunclerDiffStatus status = [self diffStatusForEntry:entry];
+        NSColor *tint = nil;
+        if (self.compareEnabled && status != FUNCLER_DIFF_SAME) {
+            tint = [[self diffColorForStatus:status] colorWithAlphaComponent:0.14];
+        }
+        ((FunclerTableRowView *)rowView).tintColor = tint;
+        [rowView setNeedsDisplay:YES];
+    }
 }
 
 #pragma mark - Filtering, sorting, status
@@ -648,10 +745,55 @@ static NSString *FunclerFormatDate(int64_t seconds)
     } else {
         baseStatus = [NSString stringWithFormat:@"%zu items", _filteredCount];
     }
+    NSMutableString *status = [baseStatus mutableCopy];
+    if (self.compareEnabled && _diffStatus != NULL && _diffStatusCount > 0) {
+        NSUInteger only = 0;
+        NSUInteger newer = 0;
+        NSUInteger older = 0;
+        NSUInteger sizeDiff = 0;
+        for (size_t i = 0; i < _diffStatusCount; i++) {
+            switch (_diffStatus[i]) {
+                case FUNCLER_DIFF_ONLY_HERE:
+                    only++;
+                    break;
+                case FUNCLER_DIFF_NEWER:
+                    newer++;
+                    break;
+                case FUNCLER_DIFF_OLDER:
+                    older++;
+                    break;
+                case FUNCLER_DIFF_DIFF_SIZE:
+                    sizeDiff++;
+                    break;
+                case FUNCLER_DIFF_SAME:
+                    break;
+            }
+        }
+        [status appendFormat:@" | Compare: %lu only, %lu new, %lu old, %lu size",
+                             (unsigned long)only, (unsigned long)newer,
+                             (unsigned long)older, (unsigned long)sizeDiff];
+    }
+    if (self.lastError >= 0) {
+        NSInteger row = [self currentRowIndex];
+        const FunclerEntry *entry = [self entryForRow:row];
+        if (entry != NULL && (entry->type == FUNCLER_ENTRY_DIR || entry->type == FUNCLER_ENTRY_SYMLINK)) {
+            if (entry->type == FUNCLER_ENTRY_DIR) {
+                NSString *name = [self nameForEntry:entry];
+                NSDictionary *sizeInfo = [self cachedSizeForEntry:entry name:name];
+                if (sizeInfo != nil) {
+                    uint64_t logical = [sizeInfo[@"logical"] unsignedLongLongValue];
+                    uint64_t disk = [sizeInfo[@"disk"] unsignedLongLongValue];
+                    [status appendFormat:@" | Folder: ~%@ logical, %@ on disk",
+                                         FunclerFormatByteCount(logical),
+                                         FunclerFormatByteCount(disk)];
+                }
+            }
+        }
+    }
     if (self.pendingPrefix.length > 0) {
-        self.statusField.stringValue = [NSString stringWithFormat:@"[%@] %@", self.pendingPrefix, baseStatus];
+        self.statusField.stringValue = [NSString stringWithFormat:@"[%@] %@", self.pendingPrefix, status];
     } else {
-        self.statusField.stringValue = baseStatus;
+        self.statusField.stringValue = status;
     }
 }
 
@@ -749,6 +891,14 @@ static NSString *FunclerFormatDate(int64_t seconds)
     self.sortAscending = descriptor.ascending;
     if (_dirList.count > 0) {
         funcler_dir_sort(&_dirList, self.sortKey, self.sortAscending, true);
+    }
+    [self recomputeOwnDiff];
+    if (self.compareEnabled && self.otherPane != nil && self.otherPane != self
+        && self.otherPane.compareEnabled) {
+        PaneViewController *other = self.otherPane;
+        [other recomputeOwnDiff];
+        [other updateCutAppearance];
+        [other updateStatus];
     }
     [self reloadTablePreservingSelection];
 }
@@ -849,10 +999,31 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
     NSString *name = [self nameForEntry:entry];
     if ([identifier isEqualToString:@"name"]) {
-        cell.textField.stringValue = name;
+        FunclerDiffStatus diff = [self diffStatusForEntry:entry];
+        if (self.compareEnabled && diff != FUNCLER_DIFF_SAME) {
+            NSString *label = [self diffLabelForStatus:diff];
+            cell.textField.stringValue = [NSString stringWithFormat:@"%@  [%@]", name, label];
+            cell.textField.textColor = [self diffColorForStatus:diff];
+        } else {
+            cell.textField.stringValue = name;
+            cell.textField.textColor = [NSColor labelColor];
+        }
         cell.imageView.image = [self iconForEntry:entry name:name];
     } else if ([identifier isEqualToString:@"size"]) {
-        cell.textField.stringValue = FunclerFormatSize(entry);
+        if (entry->type == FUNCLER_ENTRY_DIR) {
+            NSDictionary *sizeInfo = [self cachedSizeForEntry:entry name:name];
+            if (sizeInfo != nil) {
+                uint64_t logical = [sizeInfo[@"logical"] unsignedLongLongValue];
+                cell.textField.stringValue = [@"~" stringByAppendingString:FunclerFormatByteCount(logical)];
+                cell.textField.textColor = [NSColor secondaryLabelColor];
+            } else {
+                cell.textField.stringValue = @"\u2014";
+                cell.textField.textColor = [NSColor secondaryLabelColor];
+            }
+        } else {
+            cell.textField.stringValue = FunclerFormatSize(entry);
+            cell.textField.textColor = [NSColor secondaryLabelColor];
+        }
     } else if ([identifier isEqualToString:@"mtime"]) {
         cell.textField.stringValue = FunclerFormatDate(entry->mtime_sec);
     }
@@ -864,6 +1035,13 @@ static NSString *FunclerFormatDate(int64_t seconds)
     (void)tableView;
     (void)row;
     return YES;
+}
+
+- (NSTableRowView *)tableView:(NSTableView *)tableView rowViewForRow:(NSInteger)row
+{
+    (void)tableView;
+    (void)row;
+    return [[FunclerTableRowView alloc] initWithFrame:NSZeroRect];
 }
 
 - (void)tableView:(NSTableView *)tableView didAddRowView:(NSTableRowView *)rowView forRow:(NSInteger)row
@@ -925,6 +1103,328 @@ static NSString *FunclerFormatDate(int64_t seconds)
     (void)sender;
     if (self.tableView.clickedRow >= 0) {
         [self openSelectedItem];
+    }
+}
+
+#pragma mark - Power features
+
+- (void)clearDiff
+{
+    free(_diffStatus);
+    _diffStatus = NULL;
+    _diffStatusCount = 0;
+}
+
+- (void)recomputeOwnDiff
+{
+    [self clearDiff];
+    PaneViewController *other = self.otherPane;
+    if (!self.compareEnabled || other == nil || other == self) {
+        return;
+    }
+    size_t ownCount = _dirList.count;
+    size_t otherCount = other->_dirList.count;
+    FunclerDiffStatus *ownStatus = ownCount > 0 ? calloc(ownCount, sizeof(FunclerDiffStatus)) : NULL;
+    FunclerDiffStatus *otherStatus = otherCount > 0 ? calloc(otherCount, sizeof(FunclerDiffStatus)) : NULL;
+    if ((ownCount > 0 && ownStatus == NULL) || (otherCount > 0 && otherStatus == NULL)) {
+        free(ownStatus);
+        free(otherStatus);
+        return;
+    }
+    int rc = funcler_dir_compare(&_dirList, &other->_dirList, ownStatus, otherStatus);
+    if (rc == 0) {
+        _diffStatus = ownStatus;
+        _diffStatusCount = ownCount;
+    } else {
+        free(ownStatus);
+    }
+    free(otherStatus);
+}
+
+- (FunclerDiffStatus)diffStatusForEntry:(const FunclerEntry *)entry
+{
+    if (!self.compareEnabled || entry == NULL || _diffStatus == NULL || _dirList.entries == NULL) {
+        return FUNCLER_DIFF_SAME;
+    }
+    NSInteger index = (NSInteger)(entry - _dirList.entries);
+    if (index < 0 || (size_t)index >= _diffStatusCount) {
+        return FUNCLER_DIFF_SAME;
+    }
+    return _diffStatus[index];
+}
+
+- (NSString *)diffLabelForStatus:(FunclerDiffStatus)status
+{
+    switch (status) {
+        case FUNCLER_DIFF_ONLY_HERE:
+            return @"ONLY";
+        case FUNCLER_DIFF_NEWER:
+            return @"NEW";
+        case FUNCLER_DIFF_OLDER:
+            return @"OLD";
+        case FUNCLER_DIFF_DIFF_SIZE:
+            return @"SIZE";
+        case FUNCLER_DIFF_SAME:
+            return @"";
+    }
+    return @"";
+}
+
+- (NSColor *)diffColorForStatus:(FunclerDiffStatus)status
+{
+    switch (status) {
+        case FUNCLER_DIFF_ONLY_HERE:
+            return [NSColor systemOrangeColor];
+        case FUNCLER_DIFF_NEWER:
+            return [NSColor systemGreenColor];
+        case FUNCLER_DIFF_OLDER:
+            return [NSColor systemBlueColor];
+        case FUNCLER_DIFF_DIFF_SIZE:
+            return [NSColor systemPurpleColor];
+        case FUNCLER_DIFF_SAME:
+            return [NSColor labelColor];
+    }
+    return [NSColor labelColor];
+}
+
+- (void)toggleCompareWithOtherPane
+{
+    PaneViewController *other = self.otherPane;
+    if (other == nil || other == self) {
+        return;
+    }
+    BOOL enable = !self.compareEnabled;
+    self.compareEnabled = enable;
+    other.compareEnabled = enable;
+    if (enable) {
+        [self recomputeOwnDiff];
+        [other recomputeOwnDiff];
+    } else {
+        [self clearDiff];
+        [other clearDiff];
+    }
+    [self.tableView reloadData];
+    [other.tableView reloadData];
+    [self updateCutAppearance];
+    [other updateCutAppearance];
+    [self updateStatus];
+    [other updateStatus];
+}
+
+- (void)cancelSizeTask
+{
+    self.sizeGeneration += 1;
+    if (_sizeControl != NULL) {
+        funcler_op_control_cancel(_sizeControl);
+        _sizeControl = NULL;
+    }
+}
+
+- (NSDictionary *)cachedSizeForEntry:(const FunclerEntry *)entry name:(NSString *)name
+{
+    if (entry == NULL || entry->type != FUNCLER_ENTRY_DIR || name.length == 0) {
+        return nil;
+    }
+    NSString *fullPath = [self.currentPath stringByAppendingPathComponent:name];
+    NSDictionary *info = self.folderSizeCache[fullPath];
+    if (info == nil) {
+        return nil;
+    }
+    NSNumber *mtime = info[@"mtime"];
+    if (![mtime isKindOfClass:[NSNumber class]] || mtime.longLongValue != entry->mtime_sec) {
+        return nil;
+    }
+    return info;
+}
+
+- (void)calculateFolderSizesForNames:(NSArray<NSString *> *)names mtimes:(NSDictionary *)mtimes
+{
+    if (names.count == 0 || self.currentPath.length == 0) {
+        return;
+    }
+    [self cancelSizeTask];
+    FunclerOpControl *ctrl = malloc(sizeof(FunclerOpControl));
+    if (ctrl == NULL) {
+        return;
+    }
+    if (funcler_op_control_init(ctrl) != 0) {
+        free(ctrl);
+        return;
+    }
+    _sizeControl = ctrl;
+    uint64_t generation = self.sizeGeneration;
+    NSString *basePath = [self.currentPath copy];
+    NSArray<NSString *> *namesCopy = [names copy];
+    NSDictionary *mtimesCopy = [mtimes copy];
+    __weak PaneViewController *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        for (NSString *name in namesCopy) {
+            uint64_t logical = 0;
+            uint64_t disk = 0;
+            uint64_t items = 0;
+            uint64_t dirs = 0;
+            NSString *fullPath = [basePath stringByAppendingPathComponent:name];
+            int rc = funcler_op_dir_size(fullPath.fileSystemRepresentation, ctrl,
+                                         &logical, &disk, &items, &dirs);
+            if (rc == -ECANCELED) {
+                break;
+            }
+            if (rc != 0) {
+                continue;
+            }
+            NSDictionary *info = @{
+                @"logical": @(logical),
+                @"disk": @(disk),
+                @"mtime": mtimesCopy[name] ?: @(0),
+            };
+            dispatch_async(dispatch_get_main_queue(), ^{
+                PaneViewController *strong = weakSelf;
+                if (strong == nil) {
+                    return;
+                }
+                if (strong.sizeGeneration != generation
+                    || ![strong.currentPath isEqualToString:basePath]) {
+                    return;
+                }
+                strong.folderSizeCache[fullPath] = info;
+                [strong.tableView reloadData];
+                [strong updateCutAppearance];
+                [strong updateStatus];
+            });
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            funcler_op_control_destroy(ctrl);
+            free(ctrl);
+            PaneViewController *strong = weakSelf;
+            if (strong != nil && strong->_sizeControl == ctrl) {
+                strong->_sizeControl = NULL;
+            }
+        });
+    });
+}
+
+- (void)calculateSelectedFolderSizes
+{
+    NSIndexSet *rows = [self rowsForAction];
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    NSMutableDictionary *mtimes = [NSMutableDictionary dictionary];
+    NSUInteger index = rows.firstIndex;
+    while (index != NSNotFound) {
+        const FunclerEntry *entry = [self entryForRow:(NSInteger)index];
+        NSString *name = [self nameForEntry:entry];
+        if (entry != NULL && entry->type == FUNCLER_ENTRY_DIR && name.length > 0) {
+            [names addObject:name];
+            mtimes[name] = @(entry->mtime_sec);
+        }
+        index = [rows indexGreaterThanIndex:index];
+    }
+    if (names.count == 0) {
+        NSBeep();
+        return;
+    }
+    [self calculateFolderSizesForNames:names mtimes:mtimes];
+}
+
+- (void)calculateAllFolderSizes
+{
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    NSMutableDictionary *mtimes = [NSMutableDictionary dictionary];
+    for (size_t index = 0; index < _dirList.count; index++) {
+        const FunclerEntry *entry = &_dirList.entries[index];
+        NSString *name = [self nameForEntry:entry];
+        if (entry->type == FUNCLER_ENTRY_DIR && name.length > 0) {
+            [names addObject:name];
+            mtimes[name] = @(entry->mtime_sec);
+        }
+    }
+    if (names.count == 0) {
+        NSBeep();
+        return;
+    }
+    [self calculateFolderSizesForNames:names mtimes:mtimes];
+}
+
+- (void)openInTerminal
+{
+    NSString *directory = self.currentPath;
+    if (directory.length == 0) {
+        return;
+    }
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSString *configured = [defaults stringForKey:@"FunclerTerminalApp"];
+    configured = [configured stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSArray<NSString *> *arguments = nil;
+    if (configured.length > 0) {
+        BOOL isAlacritty = [configured.lastPathComponent.lowercaseString containsString:@"alacritty"];
+        if (isAlacritty) {
+            arguments = @[@"-n", @"-a", configured, @"--args", @"--working-directory", directory];
+        } else {
+            arguments = @[@"-a", configured, directory];
+        }
+    } else if ([[NSFileManager defaultManager] fileExistsAtPath:@"/Applications/Alacritty.app"]) {
+        arguments = @[@"-n", @"-a", @"Alacritty", @"--args", @"--working-directory", directory];
+    } else {
+        arguments = @[@"-a", @"Terminal", directory];
+    }
+    NSTask *task = [[NSTask alloc] init];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/open"];
+    task.arguments = arguments;
+    NSError *error = nil;
+    if (![task launchAndReturnError:&error]) {
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.alertStyle = NSAlertStyleWarning;
+        alert.messageText = @"Unable to Open Terminal";
+        alert.informativeText = error.localizedDescription ?: @"The terminal application could not be launched.";
+        [alert addButtonWithTitle:@"OK"];
+        [alert runModal];
+        [self focusTable];
+    }
+}
+
+- (void)revealPath:(NSString *)path
+{
+    if (path.length == 0) {
+        return;
+    }
+    NSString *standardized = [[path stringByExpandingTildeInPath] stringByStandardizingPath];
+    NSString *name = standardized.lastPathComponent;
+    NSString *parent = standardized.stringByDeletingLastPathComponent;
+    if (name.length == 0 || parent.length == 0 || [name isEqualToString:@"/"]) {
+        return;
+    }
+    self.pendingRevealDirectory = parent;
+    self.pendingRevealName = name;
+    [self navigateToPath:parent];
+    [self focusTable];
+}
+
+- (NSArray<NSString *> *)selectedItemNames
+{
+    NSIndexSet *rows = [self rowsForAction];
+    NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:rows.count];
+    NSUInteger index = rows.firstIndex;
+    while (index != NSNotFound) {
+        const FunclerEntry *entry = [self entryForRow:(NSInteger)index];
+        NSString *name = [self nameForEntry:entry];
+        if (name.length > 0) {
+            [names addObject:name];
+        }
+        index = [rows indexGreaterThanIndex:index];
+    }
+    return names;
+}
+
+- (void)requestSearch
+{
+    if ([self.delegate respondsToSelector:@selector(paneDidRequestSearch:)]) {
+        [self.delegate paneDidRequestSearch:self];
+    }
+}
+
+- (void)requestBatchRename
+{
+    if ([self.delegate respondsToSelector:@selector(paneDidRequestBatchRename:)]) {
+        [self.delegate paneDidRequestBatchRename:self];
     }
 }
 
@@ -1481,9 +1981,13 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
 - (void)handleFileOpsFinished:(NSNotification *)notification
 {
+    [self.folderSizeCache removeAllObjects];
+    [self cancelSizeTask];
     NSArray<NSString *> *directories = notification.userInfo[FunclerAffectedDirectoriesKey];
     if (![directories isKindOfClass:[NSArray class]]) {
+        [self.tableView reloadData];
         [self updateCutAppearance];
+        [self updateStatus];
         return;
     }
     NSString *current = [[self.currentPath stringByExpandingTildeInPath] stringByStandardizingPath];
@@ -1502,7 +2006,9 @@ static NSString *FunclerFormatDate(int64_t seconds)
     if (shouldReload) {
         [self reload];
     } else {
+        [self.tableView reloadData];
         [self updateCutAppearance];
+        [self updateStatus];
     }
 }
 
@@ -1583,6 +2089,22 @@ static NSString *FunclerFormatDate(int64_t seconds)
             [self focusFilterField];
             return YES;
         }
+        if (lower == 'f' && shift) {
+            [self requestSearch];
+            return YES;
+        }
+        if (lower == 'b' && shift) {
+            [self requestBatchRename];
+            return YES;
+        }
+        if (lower == 'd' && shift) {
+            [self toggleCompareWithOtherPane];
+            return YES;
+        }
+        if ((keyCode == 36 || keyCode == 76) && !shift) {
+            [self openInTerminal];
+            return YES;
+        }
         if (lower == 'n' && shift) {
             [self createFolder];
             return YES;
@@ -1625,6 +2147,33 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
     if (self.pendingPrefix.length > 0) {
         NSString *pending = self.pendingPrefix;
+        if ([pending isEqualToString:@"g"]) {
+            if (!shift && lower == 's') {
+                [self resetPendingPrefix];
+                [self calculateSelectedFolderSizes];
+                return YES;
+            }
+            if (shift && lower == 's') {
+                [self resetPendingPrefix];
+                [self calculateAllFolderSizes];
+                return YES;
+            }
+            if (!shift && lower == 'b') {
+                [self resetPendingPrefix];
+                [self requestBatchRename];
+                return YES;
+            }
+            if (!shift && lower == 'c') {
+                [self resetPendingPrefix];
+                [self toggleCompareWithOtherPane];
+                return YES;
+            }
+            if (!shift && lower == 't') {
+                [self resetPendingPrefix];
+                [self openInTerminal];
+                return YES;
+            }
+        }
         if (!shift && lower == 'g' && [pending isEqualToString:@"g"]) {
             [self resetPendingPrefix];
             [self moveCursorToRow:0 clearMarks:NO];

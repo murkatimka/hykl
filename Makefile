@@ -1,5 +1,6 @@
-# Funcler — Stage 0 build (C17 core + Objective-C/ARC AppKit UI).
-# Produces a universal (arm64 + x86_64) ad-hoc signed build/Funcler.app.
+# Funcler build: C17 core (VFS + kqueue watcher), Objective-C/ARC AppKit UI,
+# native CLI test/benchmark. Produces a universal (arm64 + x86_64) ad-hoc
+# signed build/Funcler.app and a native build/funcler-test.
 
 APP_NAME := Funcler
 APP_BUNDLE := build/$(APP_NAME).app
@@ -13,13 +14,12 @@ LIPO := lipo
 CODESIGN := codesign
 
 MACOS_MIN := 12.0
-ARCHS := arm64 x86_64
 
 CFLAGS := -std=c17 -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations -mmacosx-version-min=$(MACOS_MIN) -Isrc/core
 OBJCFLAGS := -fobjc-arc -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations -mmacosx-version-min=$(MACOS_MIN) -Isrc/core
 LDFLAGS := -mmacosx-version-min=$(MACOS_MIN) -framework AppKit -framework Foundation
 
-.PHONY: all run clean
+.PHONY: all run test clean
 .DEFAULT_GOAL := all
 
 all: $(SIGN_STAMP)
@@ -29,10 +29,13 @@ all: $(SIGN_STAMP)
 build/arm64/vfs.o: src/core/vfs.c src/core/vfs.h | build/arm64
 	$(CC) -arch arm64 $(CFLAGS) -c $< -o $@
 
+build/arm64/watcher.o: src/core/watcher.c src/core/watcher.h | build/arm64
+	$(CC) -arch arm64 $(CFLAGS) -c $< -o $@
+
 build/arm64/main.o: src/ui/main.m src/core/vfs.h | build/arm64
 	$(CC) -arch arm64 $(OBJCFLAGS) -c $< -o $@
 
-build/arm64/Funcler: build/arm64/vfs.o build/arm64/main.o
+build/arm64/Funcler: build/arm64/vfs.o build/arm64/watcher.o build/arm64/main.o
 	$(CC) -arch arm64 $(LDFLAGS) $^ -o $@
 
 # ---- x86_64 --------------------------------------------------------------
@@ -40,10 +43,13 @@ build/arm64/Funcler: build/arm64/vfs.o build/arm64/main.o
 build/x86_64/vfs.o: src/core/vfs.c src/core/vfs.h | build/x86_64
 	$(CC) -arch x86_64 $(CFLAGS) -c $< -o $@
 
+build/x86_64/watcher.o: src/core/watcher.c src/core/watcher.h | build/x86_64
+	$(CC) -arch x86_64 $(CFLAGS) -c $< -o $@
+
 build/x86_64/main.o: src/ui/main.m src/core/vfs.h | build/x86_64
 	$(CC) -arch x86_64 $(OBJCFLAGS) -c $< -o $@
 
-build/x86_64/Funcler: build/x86_64/vfs.o build/x86_64/main.o
+build/x86_64/Funcler: build/x86_64/vfs.o build/x86_64/watcher.o build/x86_64/main.o
 	$(CC) -arch x86_64 $(LDFLAGS) $^ -o $@
 
 # ---- Universal bundle ----------------------------------------------------
@@ -54,13 +60,23 @@ $(MACOS_BIN): build/arm64/Funcler build/x86_64/Funcler | $(CONTENTS_DIR)/MacOS
 $(PLIST_DEST): resources/Info.plist | $(CONTENTS_DIR)
 	cp $< $@
 
-build/arm64 build/x86_64 $(CONTENTS_DIR) $(CONTENTS_DIR)/MacOS:
+build/arm64 build/x86_64 build $(CONTENTS_DIR) $(CONTENTS_DIR)/MacOS:
 	mkdir -p $@
 
 # Ad-hoc sign after every change of the binary or Info.plist.
 $(SIGN_STAMP): $(MACOS_BIN) $(PLIST_DEST)
 	$(CODESIGN) --force --deep --sign - $(APP_BUNDLE)
 	touch $@
+
+# ---- CLI test / benchmark (native architecture) --------------------------
+
+build/funcler-test: src/core/bench_main.c src/core/vfs.c src/core/watcher.c \
+                     src/core/vfs.h src/core/watcher.h | build
+	$(CC) $(CFLAGS) src/core/bench_main.c src/core/vfs.c src/core/watcher.c -o $@
+
+test: build/funcler-test
+	./build/funcler-test selftest
+	./build/funcler-test bench /usr/bin
 
 run: all
 	open $(APP_BUNDLE)

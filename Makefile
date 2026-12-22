@@ -32,13 +32,19 @@ build/arm64/vfs.o: src/core/vfs.c src/core/vfs.h | build/arm64
 build/arm64/watcher.o: src/core/watcher.c src/core/watcher.h | build/arm64
 	$(CC) -arch arm64 $(CFLAGS) -c $< -o $@
 
-build/arm64/PaneViewController.o: src/ui/PaneViewController.m src/ui/PaneViewController.h src/core/vfs.h | build/arm64
+build/arm64/ops.o: src/core/ops.c src/core/ops.h | build/arm64
+	$(CC) -arch arm64 $(CFLAGS) -c $< -o $@
+
+build/arm64/PaneViewController.o: src/ui/PaneViewController.m src/ui/PaneViewController.h src/ui/FileOpsController.h src/core/vfs.h | build/arm64
 	$(CC) -arch arm64 $(OBJCFLAGS) -c $< -o $@
 
-build/arm64/main.o: src/ui/main.m src/ui/PaneViewController.h src/core/vfs.h | build/arm64
+build/arm64/FileOpsController.o: src/ui/FileOpsController.m src/ui/FileOpsController.h src/core/ops.h | build/arm64
 	$(CC) -arch arm64 $(OBJCFLAGS) -c $< -o $@
 
-build/arm64/Funcler: build/arm64/vfs.o build/arm64/watcher.o build/arm64/PaneViewController.o build/arm64/main.o
+build/arm64/main.o: src/ui/main.m src/ui/PaneViewController.h src/ui/FileOpsController.h src/core/vfs.h | build/arm64
+	$(CC) -arch arm64 $(OBJCFLAGS) -c $< -o $@
+
+build/arm64/Funcler: build/arm64/vfs.o build/arm64/watcher.o build/arm64/ops.o build/arm64/PaneViewController.o build/arm64/FileOpsController.o build/arm64/main.o
 	$(CC) -arch arm64 $(LDFLAGS) $^ -o $@
 
 # ---- x86_64 --------------------------------------------------------------
@@ -49,13 +55,19 @@ build/x86_64/vfs.o: src/core/vfs.c src/core/vfs.h | build/x86_64
 build/x86_64/watcher.o: src/core/watcher.c src/core/watcher.h | build/x86_64
 	$(CC) -arch x86_64 $(CFLAGS) -c $< -o $@
 
-build/x86_64/PaneViewController.o: src/ui/PaneViewController.m src/ui/PaneViewController.h src/core/vfs.h | build/x86_64
+build/x86_64/ops.o: src/core/ops.c src/core/ops.h | build/x86_64
+	$(CC) -arch x86_64 $(CFLAGS) -c $< -o $@
+
+build/x86_64/PaneViewController.o: src/ui/PaneViewController.m src/ui/PaneViewController.h src/ui/FileOpsController.h src/core/vfs.h | build/x86_64
 	$(CC) -arch x86_64 $(OBJCFLAGS) -c $< -o $@
 
-build/x86_64/main.o: src/ui/main.m src/ui/PaneViewController.h src/core/vfs.h | build/x86_64
+build/x86_64/FileOpsController.o: src/ui/FileOpsController.m src/ui/FileOpsController.h src/core/ops.h | build/x86_64
 	$(CC) -arch x86_64 $(OBJCFLAGS) -c $< -o $@
 
-build/x86_64/Funcler: build/x86_64/vfs.o build/x86_64/watcher.o build/x86_64/PaneViewController.o build/x86_64/main.o
+build/x86_64/main.o: src/ui/main.m src/ui/PaneViewController.h src/ui/FileOpsController.h src/core/vfs.h | build/x86_64
+	$(CC) -arch x86_64 $(OBJCFLAGS) -c $< -o $@
+
+build/x86_64/Funcler: build/x86_64/vfs.o build/x86_64/watcher.o build/x86_64/ops.o build/x86_64/PaneViewController.o build/x86_64/FileOpsController.o build/x86_64/main.o
 	$(CC) -arch x86_64 $(LDFLAGS) $^ -o $@
 
 # ---- Universal bundle ----------------------------------------------------
@@ -76,9 +88,9 @@ $(SIGN_STAMP): $(MACOS_BIN) $(PLIST_DEST)
 
 # ---- CLI test / benchmark (native architecture) --------------------------
 
-build/funcler-test: src/core/bench_main.c src/core/vfs.c src/core/watcher.c \
-                     src/core/vfs.h src/core/watcher.h | build
-	$(CC) $(CFLAGS) src/core/bench_main.c src/core/vfs.c src/core/watcher.c -o $@
+build/funcler-test: src/core/bench_main.c src/core/vfs.c src/core/watcher.c src/core/ops.c \
+                     src/core/vfs.h src/core/watcher.h src/core/ops.h | build
+	$(CC) $(CFLAGS) src/core/bench_main.c src/core/vfs.c src/core/watcher.c src/core/ops.c -o $@
 
 test: build/funcler-test
 	./build/funcler-test selftest

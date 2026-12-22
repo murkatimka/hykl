@@ -8,6 +8,8 @@ NS_ASSUME_NONNULL_BEGIN
 @optional
 - (void)paneDidBecomeActive:(PaneViewController *)pane;
 - (void)paneDidRequestSwitchPane:(PaneViewController *)pane;
+- (void)paneDidRequestFocusLeftPane:(PaneViewController *)pane;
+- (void)paneDidRequestFocusRightPane:(PaneViewController *)pane;
 - (void)paneDidRequestQuickLook:(PaneViewController *)pane;
 @end
 
@@ -16,6 +18,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface PaneViewController : NSViewController
 
 @property (nonatomic, weak, nullable) id<PaneViewControllerDelegate> delegate;
+@property (nonatomic, weak, nullable) PaneViewController *otherPane;
 @property (nonatomic, copy, readonly) NSString *currentPath;
 @property (nonatomic, assign) BOOL showHidden; /* default NO */
 @property (nonatomic, assign, getter=isActive) BOOL active;
@@ -30,6 +33,18 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)focusPathField;
 - (void)focusFilterField;
 - (void)focusTable;
+
+/* File operations / Vim commands, also used by menu items. */
+- (void)createFolder;
+- (void)renameCurrentItem;
+- (void)trashSelectedItems;
+- (void)deleteSelectedItemsPermanently;
+- (void)copySelectedToClipboard;
+- (void)cutSelectedToClipboard;
+- (void)pasteFromClipboard;
+- (void)copySelectedToOtherPane;
+- (void)moveSelectedToOtherPane;
+
 
 @end
 

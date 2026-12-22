@@ -12,6 +12,10 @@
   асинхронная загрузка через GCD с `loadGeneration`, вотчер через
   `dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, ...)`, навигация, активная
   панель, горячие клавиши, Quick Look (`QLPreviewPanel`), меню и Universal Binary.
+- **Этап 3 завершён**: C17-ядро файловых операций (`ops.h`/`ops.c`), последовательная
+  GCD-очередь `FileOpsController` с плавающей панелью прогресса, диалогами
+  конфликтов/ошибок и внутренним cut-clipboard, а также Vim-навигация и операции в
+  `PaneViewController` без конфликтов с `bspm`/`skhd` (никаких Option-шорткатов).
 
 ## Ограничения
 
@@ -21,9 +25,13 @@
   (QuickLookUI для `QLPreviewPanel`).
 - Минимальная версия ОС — macOS 12.0, Universal Binary `arm64` + `x86_64`, склейка `lipo`.
 - Без Swift, C++, CMake, `.xcodeproj` и сторонних зависимостей.
-- В ядре нет поллинга, таймеров и фоновых потоков: вотчер блокируется в `kevent()`.
-- В UI нет `NSTimer`/поллинга: чтение диска только асинхронно в GCD-очереди,
-  обновления по событиям файловой системы через GCD vnode source.
+- В ядре нет поллинга и таймеров: вотчер блокируется в `kevent()`; пауза файловых
+  операций — `pthread_cond_wait`, прогресс копирования троттлится до ~50 мс через
+  `clock_gettime(CLOCK_MONOTONIC)`.
+- В UI нет `NSTimer`/поллинга: чтение диска и файловые операции асинхронны в
+  GCD-очередях, обновления по событиям файловой системы через GCD vnode source.
+- Ни один шорткат не использует `NSEventModifierFlagOption` (он зарезервирован для
+  `bspm`/`skhd`).
 
 ## Структура проекта
 
@@ -40,10 +48,14 @@
     │   ├── vfs.c           # чтение, сортировка и фильтрация директорий
     │   ├── watcher.h       # непрозрачный FunclerWatcher и API вотчера
     │   ├── watcher.c       # kqueue EVFILT_VNODE для одной директории
-    │   └── bench_main.c    # CLI: selftest и bench <path>
+    │   ├── ops.h           # FunclerConflictAction, FunclerOpProgress/Control, API операций
+    │   ├── ops.c           # C17: mkdir/rename/copy/move/delete, pause/cancel, прогресс
+    │   └── bench_main.c    # CLI: selftest (VFS + watcher + ops) и bench <path>
     └── ui/
         ├── PaneViewController.h  # протокол делегата и интерфейс панели
-        ├── PaneViewController.m  # панель: таблица, фильтр, сортировка, загрузка, вотчер
+        ├── PaneViewController.m  # панель: таблица, фильтр, сортировка, загрузка, вотчер, Vim/операции
+        ├── FileOpsController.h   # очередь операций, прогресс, конфликты, clipboard
+        ├── FileOpsController.m   # GCD serial queue, NSPanel прогресса, NSAlert, cutPaths
         └── main.m                # NSApplication, AppDelegate, окно, split view, меню, Quick Look
 ```
 
@@ -108,7 +120,12 @@ make clean  # удалить build/
   создание и удаление файла, сброс события `EV_CLEAR`), `funcler_dir_read` (типы,
   размеры, mtime, скрытые `.dot` и `UF_HIDDEN`), ошибки (`-ENOENT`, `-ENOTDIR`),
   сортировку по всем ключам и направлениям, фильтрацию (регистр, скрытые, пустой
-  запрос, `max_indices`), удаляет за собой `/tmp` и возвращает 0 при успехе.
+  запрос, `max_indices`), затем `ops`: `mkdir`; `rename` с `EEXIST`; копирование
+  файлов/каталогов с подкаталогами и симлинками, `SKIP`/`REPLACE`/`KEEP_BOTH`/`MERGE`,
+  `copy`/`copy 2`, same-inode и запрет копирования папки внутрь себя (`-EINVAL`);
+  move (no-op, конфликты, запрет цикла); отмену через `FunclerOpControl` (`-ECANCELED`);
+  pause/resume через `pthread_cond_wait`; `delete_recursive` без перехода по симлинкам
+  (цель симлинка вне дерева сохраняется); удаляет за собой `/tmp` и возвращает 0.
 - `bench <path>` — печатает количество записей, время чтения и сортировки по имени
   (`dirs_first`) в мс, объём arena в КБ и первые 5 записей.
 
@@ -146,16 +163,121 @@ make clean  # удалить build/
   `DISPATCH_VNODE_WRITE | DELETE | RENAME | ATTRIB`; событие вызывает `reload`
   текущего каталога.
 
+## Ядро файловых операций (`src/core/ops.h`, `src/core/ops.c`) — этап 3
+
+- `FunclerConflictAction`: `ASK`, `REPLACE`, `SKIP`, `KEEP_BOTH`, `MERGE`,
+  `CANCEL_ALL`. `FunclerOpProgress` содержит `current_path`, `items_done/total`,
+  `bytes_done/total`, `err_code`. `FunclerOpControl` — `pthread_mutex_t` +
+  `pthread_cond_t`, `paused`, `cancelled`, `apply_all_action`; функции
+  `init/destroy/set_paused/cancel/set_apply_all`.
+- Все операции возвращают `0`, `-ECANCELED` или `-errno`.
+- `funcler_op_mkdir` — `mkdir(..., 0755)`; `funcler_op_rename` —
+  `renamex_np(src, dst, RENAME_EXCL)` (существующий dst даёт `-EEXIST`).
+- `funcler_op_copy_path`:
+  - копирование каталога внутрь себя/потомка запрещено (`-EINVAL`), проверка через
+    `realpath`/best-effort резолв;
+  - конфликт определяется через `lstat`; same-inode сразу даёт `KEEP_BOTH` без
+    вызова conflict-callback;
+  - для каталогов допустимы `MERGE`/`SKIP`/`KEEP_BOTH`/`CANCEL_ALL`, для файлов —
+    `REPLACE`/`SKIP`/`KEEP_BOTH`/`CANCEL_ALL` (несовместимые пары нормализуются);
+  - `KEEP_BOTH` строит `name copy.ext`, `name copy 2.ext` (для каталогов
+    `name copy`, `name copy 2`);
+  - при отсутствии dst сначала пробуется `clonefile(src, dst, 0)`; при
+    `EXDEV`/`ENOTSUP` (а также для `MERGE`/`REPLACE` и симлинков) — рекурсивный
+    обход `opendir/readdir/lstat` с `copyfile(COPYFILE_ALL | COPYFILE_NOFOLLOW)` и
+    `COPYFILE_STATE_STATUS_CB`; callback проверяет pause/cancel (`COPYFILE_QUIT`),
+    при отмене/ошибке незавершённый dst удаляется;
+  - рекурсивный fallback предварительно считает `items_total`/`bytes_total`;
+  - `progress_emit` использует `clock_gettime(CLOCK_MONOTONIC)` и не чаще ~50 мс.
+- `funcler_op_move_path`: запрет циклов (`-EINVAL`), no-op при `src == dst` или
+  same-inode, попытка `renamex_np(..., RENAME_EXCL)`, разрешение конфликтов на
+  `EEXIST`, при `EXDEV` — копирование с последующим удалением источника только после
+  полного успеха и без отмены.
+- `funcler_op_delete_recursive`: рекурсивное удаление через `lstat`/`unlink`/`rmdir`
+  без перехода по симлинкам; прогресс и отмена через `FunclerOpControl`.
+- Пауза реализована блокировкой в `pthread_cond_wait`, без поллинга и таймеров.
+
+## UI файловых операций (`src/ui/FileOpsController.h/.m`) — этап 3
+
+- `+sharedController`; последовательная очередь
+  `dispatch_queue_create("com.funcler.ops", DISPATCH_QUEUE_SERIAL)` для Copy, Move,
+  Trash (`NSFileManager trashItemAtURL:resultingItemURL:error:`), Permanent Delete,
+  а также создания каталога и переименования.
+- Плавающая панель прогресса: `NSPanel` со style mask
+  `Titled | Closable | UtilityWindow`, фиксированный размер (`minSize == maxSize`),
+  `floatingPanel = YES`; показывает имя операции, текущий путь,
+  `NSProgressIndicator`, счётчики items/bytes, кнопки `Pause`/`Resume` и `Cancel`,
+  длину очереди (`Queue: N`). Прогресс обновляется на main queue.
+- Конфликты запрашиваются с фоновой очереди через
+  `dispatch_sync(dispatch_get_main_queue(), ...)` и `NSAlert` с кнопками
+  `Replace`/`Merge`, `Skip`, `Keep Both`, `Cancel` и чекбоксом `Apply to all`
+  (`funcler_op_control_set_apply_all`).
+- Ошибки (включая TCC `EACCES`/`EPERM` с подсказкой про Full Disk Access)
+  показываются в `NSAlert`; источник при ошибке копирования/перемещения сохраняется.
+  `-ECANCELED` не считается ошибкой и не показывает alert.
+- Внутренний clipboard: `cutPaths` + `NSPasteboard.generalPasteboard.changeCount`.
+  Запись — Finder-совместимые `NSURL`; `pasteIntoDirectory:` при неизменённом
+  `changeCount` и наличии `cutPaths` делает Move, иначе Copy (в том числе если
+  pasteboard изменил другой процесс). `isPathCut:` подсвечивает cut-строки в панелях.
+- Нотификации: `FunclerFileOperationsDidFinishNotification` с
+  `FunclerAffectedDirectoriesKey` (панели перезагружают затронутые каталоги) и
+  `FunclerClipboardStateDidChangeNotification` (обновление cut-подсветки).
+
+## UI (`src/ui/PaneViewController.m`, `src/ui/main.m`) — этап 3
+
+- Таблица поддерживает multi-selection; отмеченные/текущие строки задают набор
+  действий. Cut-строки визуально приглушены (`alphaValue = 0.4`).
+- Vim-машина состояний активна только когда `FunclerTableView` — first responder;
+  текстовые поля и диалоги получают обычный ввод. Ожидаемый префикс (`g`, `y`, `d`,
+  `c`) показывается в статус-баре панели (`[g] 12 items`).
+- `Esc` сбрасывает префикс, очищает выделение и cut-состояние. `copy:`/`cut:`/`paste:`
+  работают через responder chain, поэтому `Cmd+C/X/V` в path/filter полях
+  редактируют текст, а не файлы.
+- `main.m`: `otherPane` связаны между панелями; делегат обрабатывает
+  `paneDidRequestFocusLeftPane:`/`RightPane:`; глобальный перехват `Tab` удалён
+  (Tab обрабатывает сама таблица), Space-монитор только закрывает видимый
+  `QLPreviewPanel`.
+
+### Таблица Vim-клавиш (активна при фокусе таблицы)
+
+| Клавиша | Действие |
+| --- | --- |
+| `j` / `↓`, `k` / `↑` | курсор вниз / вверх |
+| `h` / `←` / `Backspace`, `Cmd+↑` | на уровень вверх |
+| `l` / `→` / `Enter` | войти в каталог / открыть файл |
+| `gg` | в начало списка |
+| `G` | в конец списка |
+| `Ctrl+d` / `Ctrl+u` | полстраницы вниз / вверх |
+| `Tab` | переключить фокус на другую панель |
+| `Ctrl+h` / `Ctrl+l` | фокус в левую / правую панель |
+| `v` | отметить/снять отметку текущей строки и сдвинуться вниз на 1 |
+| `V` | снять multi-select; если выбрано ≤ 1 — выделить все |
+| `Space` | Quick Look для выбранного файла |
+| `/` / `Cmd+F` | фокус в фильтр (`Enter` — назад в таблицу, `Esc` — очистить и назад) |
+| `:` / `Cmd+L` | фокус в поле пути (`Enter` — переход, `Esc` — отмена и назад) |
+| `.` / `Cmd+Shift+.` | показать/скрыть скрытые файлы |
+| `r` / `Cmd+R` | перезагрузить панель |
+| `yy` / `Cmd+C` | скопировать выбранные пути в clipboard |
+| `dd` / `Cmd+X` | вырезать выбранные пути в clipboard |
+| `p` / `Cmd+V` | вставить в текущий каталог (Move после cut, иначе Copy) |
+| `Y` / `F5` | копировать выбранное в противоположную панель |
+| `M` / `F6` | переместить выбранное в противоположную панель |
+| `a` / `F7` / `Cmd+Shift+N` | диалог создания новой папки |
+| `cw` / `R` / `F2` | диалог переименования (имя без расширения выделено) |
+| `D` / `F8` / `Cmd+Backspace` | переместить выбранное в Trash |
+| `X` / `Cmd+Shift+Backspace` | безвозвратно удалить после обязательного `NSAlert`-подтверждения |
+
 ## Сборка
 
-- `build/Funcler.app`: `vfs.c`, `watcher.c` (C17), `PaneViewController.m` и `main.m`
-  (ObjC/ARC) компилируются раздельно под `arm64` и `x86_64` с
+- `build/Funcler.app`: `vfs.c`, `watcher.c`, `ops.c` (C17), `PaneViewController.m`,
+  `FileOpsController.m`, `main.m` (ObjC/ARC) компилируются раздельно под `arm64` и
+  `x86_64` с
   `-O2 -Wall -Wextra -Werror -Wno-deprecated-declarations -mmacosx-version-min=12.0`;
   бинарники линкуются с `-framework AppKit -framework Foundation -framework Quartz`,
   склеиваются `lipo -create` в `Contents/MacOS/Funcler`, `Info.plist` копируется в
   `Contents/Info.plist`, в конце `codesign --force --deep --sign - build/Funcler.app`.
-- `build/funcler-test`: `bench_main.c`, `vfs.c`, `watcher.c` собираются в один
-  нативный бинарник без `-arch`.
+- `build/funcler-test`: `bench_main.c`, `vfs.c`, `watcher.c`, `ops.c` собираются в
+  один нативный бинарник без `-arch`.
 
 ## Ограничения текущей реализации
 
@@ -168,5 +290,5 @@ make clean  # удалить build/
 
 ## Следующие этапы
 
-Файловые операции (копирование, перемещение, удаление, переименование), вкладки и
-закладки, расширенные метаданные и дальнейшая оптимизация UI.
+Вкладки и закладки, расширенные метаданные, история/отмена операций и дальнейшая
+оптимизация UI.

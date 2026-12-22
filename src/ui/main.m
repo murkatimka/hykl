@@ -20,6 +20,12 @@
 - (void)buildMainMenu;
 - (void)setActivePane:(PaneViewController *)pane focusTable:(BOOL)focusTable;
 - (void)switchActivePane;
+- (void)createFolderAction:(id)sender;
+- (void)renameAction:(id)sender;
+- (void)trashAction:(id)sender;
+- (void)deletePermanentlyAction:(id)sender;
+- (void)copyToOtherPaneAction:(id)sender;
+- (void)moveToOtherPaneAction:(id)sender;
 - (void)toggleQuickLook;
 - (NSEvent *)handleMonitoredKeyDown:(NSEvent *)event;
 @end
@@ -54,6 +60,8 @@
     leftPane.delegate = self;
     PaneViewController *rightPane = [[PaneViewController alloc] initWithInitialPath:NSHomeDirectory()];
     rightPane.delegate = self;
+    leftPane.otherPane = rightPane;
+    rightPane.otherPane = leftPane;
     self.leftPane = leftPane;
     self.rightPane = rightPane;
 
@@ -139,6 +147,18 @@
     [self switchActivePane];
 }
 
+- (void)paneDidRequestFocusLeftPane:(PaneViewController *)pane
+{
+    (void)pane;
+    [self setActivePane:self.leftPane focusTable:YES];
+}
+
+- (void)paneDidRequestFocusRightPane:(PaneViewController *)pane
+{
+    (void)pane;
+    [self setActivePane:self.rightPane focusTable:YES];
+}
+
 - (void)paneDidRequestQuickLook:(PaneViewController *)pane
 {
     (void)pane;
@@ -150,11 +170,6 @@
 - (NSEvent *)handleMonitoredKeyDown:(NSEvent *)event
 {
     NSEventModifierFlags modifiers = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
-    if (event.keyCode == 48
-        && (modifiers & (NSEventModifierFlagCommand | NSEventModifierFlagOption | NSEventModifierFlagControl)) == 0) {
-        [self switchActivePane];
-        return nil;
-    }
     if (event.keyCode == 49
         && (modifiers & (NSEventModifierFlagCommand | NSEventModifierFlagOption | NSEventModifierFlagControl)) == 0) {
         if ([QLPreviewPanel sharedPreviewPanelExists]
@@ -268,6 +283,42 @@
     [self.activePane navigateToParent];
 }
 
+- (void)createFolderAction:(id)sender
+{
+    (void)sender;
+    [self.activePane createFolder];
+}
+
+- (void)renameAction:(id)sender
+{
+    (void)sender;
+    [self.activePane renameCurrentItem];
+}
+
+- (void)trashAction:(id)sender
+{
+    (void)sender;
+    [self.activePane trashSelectedItems];
+}
+
+- (void)deletePermanentlyAction:(id)sender
+{
+    (void)sender;
+    [self.activePane deleteSelectedItemsPermanently];
+}
+
+- (void)copyToOtherPaneAction:(id)sender
+{
+    (void)sender;
+    [self.activePane copySelectedToOtherPane];
+}
+
+- (void)moveToOtherPaneAction:(id)sender
+{
+    (void)sender;
+    [self.activePane moveSelectedToOtherPane];
+}
+
 - (void)toggleQuickLookAction:(id)sender
 {
     (void)sender;
@@ -304,6 +355,39 @@
     closeItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     closeItem.target = self;
     [fileMenu addItem:closeItem];
+    [fileMenu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *newFolderItem = [[NSMenuItem alloc] initWithTitle:@"New Folder"
+                                                           action:@selector(createFolderAction:)
+                                                    keyEquivalent:@"n"];
+    newFolderItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    newFolderItem.target = self;
+    [fileMenu addItem:newFolderItem];
+    NSMenuItem *renameItem = [[NSMenuItem alloc] initWithTitle:@"Rename"
+                                                        action:@selector(renameAction:)
+                                                 keyEquivalent:@""];
+    renameItem.target = self;
+    [fileMenu addItem:renameItem];
+    NSMenuItem *trashItem = [[NSMenuItem alloc] initWithTitle:@"Move to Trash"
+                                                       action:@selector(trashAction:)
+                                                keyEquivalent:@""];
+    trashItem.target = self;
+    [fileMenu addItem:trashItem];
+    NSMenuItem *deleteItem = [[NSMenuItem alloc] initWithTitle:@"Delete Permanently..."
+                                                        action:@selector(deletePermanentlyAction:)
+                                                 keyEquivalent:@""];
+    deleteItem.target = self;
+    [fileMenu addItem:deleteItem];
+    [fileMenu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *copyOtherItem = [[NSMenuItem alloc] initWithTitle:@"Copy to Other Pane"
+                                                           action:@selector(copyToOtherPaneAction:)
+                                                    keyEquivalent:@""];
+    copyOtherItem.target = self;
+    [fileMenu addItem:copyOtherItem];
+    NSMenuItem *moveOtherItem = [[NSMenuItem alloc] initWithTitle:@"Move to Other Pane"
+                                                           action:@selector(moveToOtherPaneAction:)
+                                                    keyEquivalent:@""];
+    moveOtherItem.target = self;
+    [fileMenu addItem:moveOtherItem];
     fileMenuItem.submenu = fileMenu;
 
     NSMenuItem *editMenuItem = [[NSMenuItem alloc] initWithTitle:@"Edit"

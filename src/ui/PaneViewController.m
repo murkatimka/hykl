@@ -7,6 +7,7 @@
 #import <time.h>
 #import <unistd.h>
 
+#import "FileOpsController.h"
 #import "vfs.h"
 
 @protocol FunclerTableViewEvents <NSObject>
@@ -132,6 +133,10 @@ static NSString *FunclerFormatDate(int64_t seconds)
 @property (nonatomic, strong) dispatch_queue_t watchQueue;
 @property (nonatomic, strong, nullable) dispatch_source_t watcherSource;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSImage *> *iconCache;
+@property (nonatomic, strong) NSMutableIndexSet *markedRows;
+@property (nonatomic, assign) NSInteger cursorRow;
+@property (nonatomic, copy) NSString *pendingPrefix;
+@property (nonatomic, assign) BOOL updatingSelection;
 
 - (void)loadPath:(NSString *)path;
 - (void)finishLoadingList:(FunclerDirList)list
@@ -145,6 +150,33 @@ static NSString *FunclerFormatDate(int64_t seconds)
 - (void)updateStatus;
 - (void)updateActiveAppearance;
 - (void)clearList;
+- (void)clearSelectionState;
+- (void)syncTableSelection;
+- (void)updateCutAppearance;
+- (void)applyCutAppearanceToRowView:(NSTableRowView *)rowView row:(NSInteger)row;
+- (void)handleFileOpsFinished:(NSNotification *)notification;
+- (void)handleClipboardChanged:(NSNotification *)notification;
+- (NSArray<NSString *> *)actionPaths;
+- (NSIndexSet *)rowsForAction;
+- (NSInteger)currentRowIndex;
+- (NSInteger)halfPageRows;
+- (BOOL)isTableFirstResponder;
+- (BOOL)isValidItemName:(NSString *)name;
+- (void)moveCursorBy:(NSInteger)delta clearMarks:(BOOL)clearMarks;
+- (void)moveCursorToRow:(NSInteger)row clearMarks:(BOOL)clearMarks;
+- (void)toggleMarkAndAdvance;
+- (void)toggleMultiSelectionOrSelectAll;
+- (NSString *)promptForNameWithTitle:(NSString *)title
+                             message:(NSString *)message
+                        initialValue:(NSString *)initialValue
+                       selectionLength:(NSUInteger)selectionLength;
+- (void)showInvalidNameAlert;
+- (void)resetPendingPrefix;
+- (void)resetPendingPrefixAndClearSelection;
+- (BOOL)isEditingText;
+- (void)copy:(id)sender;
+- (void)cut:(id)sender;
+- (void)paste:(id)sender;
 - (const FunclerEntry *)entryForRow:(NSInteger)row;
 - (NSString *)nameForEntry:(const FunclerEntry *)entry;
 - (NSString *)selectedEntryName;
@@ -176,14 +208,28 @@ static NSString *FunclerFormatDate(int64_t seconds)
         _loadGeneration = 0;
         _watcherGeneration = 0;
         _iconCache = [NSMutableDictionary dictionary];
+        _markedRows = [NSMutableIndexSet indexSet];
+        _cursorRow = -1;
+        _pendingPrefix = @"";
+        _updatingSelection = NO;
         _loadQueue = dispatch_queue_create("com.funcler.pane.load", DISPATCH_QUEUE_SERIAL);
         _watchQueue = dispatch_queue_create("com.funcler.pane.watch", DISPATCH_QUEUE_SERIAL);
+        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+        [center addObserver:self
+                   selector:@selector(handleFileOpsFinished:)
+                       name:FunclerFileOperationsDidFinishNotification
+                     object:nil];
+        [center addObserver:self
+                   selector:@selector(handleClipboardChanged:)
+                       name:FunclerClipboardStateDidChangeNotification
+                     object:nil];
     }
     return self;
 }
 
 - (void)dealloc
 {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
     if (_watcherSource != nil) {
         dispatch_source_t source = _watcherSource;
         _watcherSource = nil;
@@ -225,6 +271,8 @@ static NSString *FunclerFormatDate(int64_t seconds)
     filterField.font = [NSFont systemFontOfSize:13.0];
     filterField.delegate = self;
     filterField.sendsSearchStringImmediately = YES;
+    filterField.target = self;
+    filterField.action = @selector(filterFieldAction:);
 
     NSScrollView *scrollView = [[NSScrollView alloc] initWithFrame:NSZeroRect];
     scrollView.translatesAutoresizingMaskIntoConstraints = NO;
@@ -237,7 +285,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
     tableView.paneOwner = self;
     tableView.dataSource = self;
     tableView.delegate = self;
-    tableView.allowsMultipleSelection = NO;
+    tableView.allowsMultipleSelection = YES;
     tableView.allowsEmptySelection = YES;
     tableView.usesAlternatingRowBackgroundColors = YES;
     tableView.rowHeight = 22.0;
@@ -467,10 +515,11 @@ static NSString *FunclerFormatDate(int64_t seconds)
     self.lastError = 0;
     [self recomputeFilter];
     [self.tableView reloadData];
+    [self updateCutAppearance];
     if (selectedName != nil) {
         [self selectEntryNamed:selectedName];
     } else {
-        [self.tableView deselectAll:nil];
+        [self clearSelectionState];
     }
     [self updateStatus];
 }
@@ -479,8 +528,68 @@ static NSString *FunclerFormatDate(int64_t seconds)
 {
     funcler_dir_free(&_dirList);
     _filteredCount = 0;
+    self.pendingPrefix = @"";
     [self.tableView reloadData];
+    [self clearSelectionState];
+}
+
+- (void)clearSelectionState
+{
+    [self.markedRows removeAllIndexes];
+    self.cursorRow = -1;
+    self.updatingSelection = YES;
     [self.tableView deselectAll:nil];
+    self.updatingSelection = NO;
+}
+
+- (void)syncTableSelection
+{
+    NSInteger rowCount = (NSInteger)_filteredCount;
+    NSMutableIndexSet *validMarks = [NSMutableIndexSet indexSet];
+    NSUInteger index = [self.markedRows firstIndex];
+    while (index != NSNotFound) {
+        if ((NSInteger)index < rowCount) {
+            [validMarks addIndex:index];
+        }
+        index = [self.markedRows indexGreaterThanIndex:index];
+    }
+    self.markedRows = validMarks;
+    if (self.cursorRow >= rowCount) {
+        self.cursorRow = rowCount > 0 ? rowCount - 1 : -1;
+    }
+    NSMutableIndexSet *selection = [validMarks mutableCopy];
+    if (self.cursorRow >= 0 && self.cursorRow < rowCount) {
+        [selection addIndex:(NSUInteger)self.cursorRow];
+    }
+    self.updatingSelection = YES;
+    [self.tableView selectRowIndexes:selection byExtendingSelection:NO];
+    self.updatingSelection = NO;
+    if (self.cursorRow >= 0 && self.cursorRow < rowCount) {
+        [self.tableView scrollRowToVisible:self.cursorRow];
+    }
+    [self updateStatus];
+}
+
+- (void)updateCutAppearance
+{
+    NSInteger rowCount = (NSInteger)_filteredCount;
+    for (NSInteger row = 0; row < rowCount; row++) {
+        NSTableRowView *rowView = [self.tableView rowViewAtRow:row makeIfNecessary:NO];
+        if (rowView != nil) {
+            [self applyCutAppearanceToRowView:rowView row:row];
+        }
+    }
+}
+
+- (void)applyCutAppearanceToRowView:(NSTableRowView *)rowView row:(NSInteger)row
+{
+    const FunclerEntry *entry = [self entryForRow:row];
+    NSString *name = [self nameForEntry:entry];
+    NSString *fullPath = name.length > 0
+        ? [self.currentPath stringByAppendingPathComponent:name]
+        : @"";
+    BOOL cut = fullPath.length > 0 && [[FileOpsController sharedController] isPathCut:fullPath];
+    rowView.alphaValue = cut ? 0.4 : 1.0;
 }
 
 #pragma mark - Filtering, sorting, status
@@ -514,31 +623,35 @@ static NSString *FunclerFormatDate(int64_t seconds)
     NSString *selectedName = [self selectedEntryName];
     [self recomputeFilter];
     [self.tableView reloadData];
+    [self updateCutAppearance];
     if (selectedName != nil) {
         [self selectEntryNamed:selectedName];
     } else {
-        [self.tableView deselectAll:nil];
+        [self clearSelectionState];
     }
     [self updateStatus];
 }
 
 - (void)updateStatus
 {
+    NSString *baseStatus;
     if (self.lastError < 0) {
-        self.statusField.stringValue = [self errorTextForCode:-self.lastError];
-        return;
-    }
-    if (self.filterField.stringValue.length > 0) {
+        baseStatus = [self errorTextForCode:-self.lastError];
+    } else if (self.filterField.stringValue.length > 0) {
         size_t visibleTotal = 0;
         for (size_t i = 0; i < _dirList.count; i++) {
             if (self.showHidden || !_dirList.entries[i].is_hidden) {
                 visibleTotal++;
             }
         }
-        self.statusField.stringValue = [NSString stringWithFormat:@"%zu / %zu items",
-                                        _filteredCount, visibleTotal];
+        baseStatus = [NSString stringWithFormat:@"%zu / %zu items", _filteredCount, visibleTotal];
     } else {
-        self.statusField.stringValue = [NSString stringWithFormat:@"%zu items", _filteredCount];
+        baseStatus = [NSString stringWithFormat:@"%zu items", _filteredCount];
+    }
+    if (self.pendingPrefix.length > 0) {
+        self.statusField.stringValue = [NSString stringWithFormat:@"[%@] %@", self.pendingPrefix, baseStatus];
+    } else {
+        self.statusField.stringValue = baseStatus;
     }
 }
 
@@ -579,7 +692,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
 - (NSString *)selectedEntryName
 {
-    NSInteger row = self.tableView.selectedRow;
+    NSInteger row = [self currentRowIndex];
     const FunclerEntry *entry = [self entryForRow:row];
     if (entry == NULL) {
         return nil;
@@ -597,13 +710,21 @@ static NSString *FunclerFormatDate(int64_t seconds)
         const FunclerEntry *entry = [self entryForRow:(NSInteger)row];
         const char *candidate = entry != NULL ? funcler_entry_name(&_dirList, entry) : NULL;
         if (candidate != NULL && wanted != NULL && strcmp(candidate, wanted) == 0) {
-            [self.tableView selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSInteger)row]
-                        byExtendingSelection:NO];
-            [self.tableView scrollRowToVisible:(NSInteger)row];
+            self.cursorRow = (NSInteger)row;
+            [self.markedRows removeAllIndexes];
+            [self syncTableSelection];
             return;
         }
     }
-    [self.tableView deselectAll:nil];
+    [self clearSelectionState];
+}
+
+- (NSInteger)currentRowIndex
+{
+    if (self.cursorRow >= 0 && self.cursorRow < (NSInteger)_filteredCount) {
+        return self.cursorRow;
+    }
+    return self.tableView.selectedRow;
 }
 
 - (void)tableView:(NSTableView *)tableView sortDescriptorsDidChange:(NSArray<NSSortDescriptor *> *)oldDescriptors
@@ -745,11 +866,40 @@ static NSString *FunclerFormatDate(int64_t seconds)
     return YES;
 }
 
+- (void)tableView:(NSTableView *)tableView didAddRowView:(NSTableRowView *)rowView forRow:(NSInteger)row
+{
+    (void)tableView;
+    [self applyCutAppearanceToRowView:rowView row:row];
+}
+
+- (void)tableViewSelectionDidChange:(NSNotification *)notification
+{
+    (void)notification;
+    if (self.updatingSelection) {
+        return;
+    }
+    NSIndexSet *selection = self.tableView.selectedRowIndexes;
+    if (selection.count == 0) {
+        self.cursorRow = -1;
+        [self.markedRows removeAllIndexes];
+    } else {
+        NSInteger clicked = self.tableView.clickedRow;
+        NSInteger anchor = clicked >= 0 && [selection containsIndex:(NSUInteger)clicked]
+            ? clicked
+            : (NSInteger)selection.firstIndex;
+        self.cursorRow = anchor;
+        NSMutableIndexSet *marks = [selection mutableCopy];
+        [marks removeIndex:(NSUInteger)anchor];
+        self.markedRows = marks;
+    }
+    [self updateStatus];
+}
+
 #pragma mark - Opening items
 
 - (void)openSelectedItem
 {
-    NSInteger row = self.tableView.selectedRow;
+    NSInteger row = [self currentRowIndex];
     const FunclerEntry *entry = [self entryForRow:row];
     if (entry == NULL) {
         return;
@@ -793,6 +943,12 @@ static NSString *FunclerFormatDate(int64_t seconds)
     [self focusTable];
 }
 
+- (void)filterFieldAction:(id)sender
+{
+    (void)sender;
+    [self focusTable];
+}
+
 - (void)controlTextDidBeginEditing:(NSNotification *)notification
 {
     if (notification.object == self.pathField || notification.object == self.filterField) {
@@ -821,11 +977,18 @@ static NSString *FunclerFormatDate(int64_t seconds)
  doCommandBySelector:(SEL)commandSelector
 {
     (void)textView;
-    if (control == self.filterField && commandSelector == @selector(cancelOperation:)) {
-        self.filterField.stringValue = @"";
-        [self reloadTablePreservingSelection];
-        [self focusTable];
-        return YES;
+    if (control == self.filterField) {
+        if (commandSelector == @selector(cancelOperation:)) {
+            self.filterField.stringValue = @"";
+            [self reloadTablePreservingSelection];
+            [self focusTable];
+            return YES;
+        }
+        if (commandSelector == @selector(insertNewline:)
+            || commandSelector == @selector(insertNewlineIgnoringFieldEditor:)) {
+            [self focusTable];
+            return YES;
+        }
     }
     if (control == self.pathField) {
         if (commandSelector == @selector(insertNewline:)
@@ -879,48 +1042,754 @@ static NSString *FunclerFormatDate(int64_t seconds)
     if ([self.delegate respondsToSelector:@selector(paneDidBecomeActive:)]) {
         [self.delegate paneDidBecomeActive:self];
     }
+    [self updateStatus];
 }
 
 - (void)funclerTableViewMouseDown:(NSTableView *)tableView
 {
     (void)tableView;
+    [self resetPendingPrefix];
     if ([self.delegate respondsToSelector:@selector(paneDidBecomeActive:)]) {
         [self.delegate paneDidBecomeActive:self];
     }
+}
+
+- (NSIndexSet *)rowsForAction
+{
+    NSMutableIndexSet *rows = [NSMutableIndexSet indexSet];
+    NSInteger rowCount = (NSInteger)_filteredCount;
+    NSUInteger index = self.markedRows.firstIndex;
+    while (index != NSNotFound) {
+        if ((NSInteger)index < rowCount) {
+            [rows addIndex:index];
+        }
+        index = [self.markedRows indexGreaterThanIndex:index];
+    }
+    NSInteger cursor = [self currentRowIndex];
+    if (cursor >= 0 && cursor < rowCount) {
+        [rows addIndex:(NSUInteger)cursor];
+    }
+    return rows;
+}
+
+- (NSArray<NSString *> *)actionPaths
+{
+    NSIndexSet *rows = [self rowsForAction];
+    if (rows.count == 0) {
+        return @[];
+    }
+    NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithCapacity:rows.count];
+    NSUInteger index = rows.firstIndex;
+    while (index != NSNotFound) {
+        const FunclerEntry *entry = [self entryForRow:(NSInteger)index];
+        NSString *name = [self nameForEntry:entry];
+        if (name.length > 0) {
+            [paths addObject:[self.currentPath stringByAppendingPathComponent:name]];
+        }
+        index = [rows indexGreaterThanIndex:index];
+    }
+    return paths;
+}
+
+- (BOOL)isTableFirstResponder
+{
+    return self.view.window.firstResponder == self.tableView;
+}
+
+- (BOOL)isEditingText
+{
+    NSResponder *responder = self.view.window.firstResponder;
+    return [responder isKindOfClass:[NSTextView class]]
+        || [responder isKindOfClass:[NSTextField class]];
+}
+
+- (BOOL)isValidItemName:(NSString *)name
+{
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) {
+        return NO;
+    }
+    if ([name isEqualToString:@"."] || [name isEqualToString:@".."]) {
+        return NO;
+    }
+    if ([name rangeOfString:@"/"].location != NSNotFound) {
+        return NO;
+    }
+    const char *utf8 = name.UTF8String;
+    NSUInteger byteLength = [name lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    return utf8 != NULL && strlen(utf8) == byteLength;
+}
+
+- (void)moveCursorBy:(NSInteger)delta clearMarks:(BOOL)clearMarks
+{
+    NSInteger rowCount = (NSInteger)_filteredCount;
+    if (clearMarks) {
+        [self.markedRows removeAllIndexes];
+    }
+    if (rowCount <= 0) {
+        self.cursorRow = -1;
+        [self syncTableSelection];
+        return;
+    }
+    NSInteger row = [self currentRowIndex];
+    if (row < 0 || row >= rowCount) {
+        row = delta >= 0 ? 0 : rowCount - 1;
+    } else {
+        row += delta;
+        if (row < 0) {
+            row = 0;
+        } else if (row >= rowCount) {
+            row = rowCount - 1;
+        }
+    }
+    self.cursorRow = row;
+    [self syncTableSelection];
+}
+
+- (void)moveCursorToRow:(NSInteger)row clearMarks:(BOOL)clearMarks
+{
+    if (clearMarks) {
+        [self.markedRows removeAllIndexes];
+    }
+    NSInteger rowCount = (NSInteger)_filteredCount;
+    if (rowCount <= 0) {
+        self.cursorRow = -1;
+        [self syncTableSelection];
+        return;
+    }
+    if (row < 0) {
+        row = 0;
+    } else if (row >= rowCount) {
+        row = rowCount - 1;
+    }
+    self.cursorRow = row;
+    [self syncTableSelection];
+}
+
+- (void)toggleMarkAndAdvance
+{
+    NSInteger rowCount = (NSInteger)_filteredCount;
+    if (rowCount <= 0) {
+        return;
+    }
+    NSInteger row = [self currentRowIndex];
+    if (row < 0 || row >= rowCount) {
+        row = 0;
+    }
+    if ([self.markedRows containsIndex:(NSUInteger)row]) {
+        [self.markedRows removeIndex:(NSUInteger)row];
+    } else {
+        [self.markedRows addIndex:(NSUInteger)row];
+    }
+    if (row + 1 < rowCount) {
+        self.cursorRow = row + 1;
+    } else {
+        self.cursorRow = row;
+    }
+    [self syncTableSelection];
+}
+
+- (void)toggleMultiSelectionOrSelectAll
+{
+    NSInteger rowCount = (NSInteger)_filteredCount;
+    if (rowCount <= 0) {
+        [self clearSelectionState];
+        [self updateStatus];
+        return;
+    }
+    NSIndexSet *selected = [self rowsForAction];
+    if (selected.count <= 1) {
+        self.cursorRow = 0;
+        if (rowCount > 1) {
+            self.markedRows = [NSMutableIndexSet indexSetWithIndexesInRange:NSMakeRange(1, (NSUInteger)(rowCount - 1))];
+        } else {
+            [self.markedRows removeAllIndexes];
+        }
+    } else {
+        NSInteger cursor = [self currentRowIndex];
+        if (cursor < 0 || cursor >= rowCount) {
+            cursor = 0;
+        }
+        self.cursorRow = cursor;
+        [self.markedRows removeAllIndexes];
+    }
+    [self syncTableSelection];
+}
+
+- (NSInteger)halfPageRows
+{
+    CGFloat rowHeight = self.tableView.rowHeight + self.tableView.intercellSpacing.height;
+    if (rowHeight <= 0.0) {
+        rowHeight = 24.0;
+    }
+    NSInteger visibleRows = (NSInteger)(NSHeight(self.scrollView.contentView.bounds) / rowHeight);
+    if (visibleRows < 1) {
+        visibleRows = 1;
+    }
+    NSInteger half = visibleRows / 2;
+    return half > 0 ? half : 1;
+}
+
+- (void)resetPendingPrefix
+{
+    if (self.pendingPrefix.length == 0) {
+        return;
+    }
+    self.pendingPrefix = @"";
+    [self updateStatus];
+}
+
+- (NSString *)promptForNameWithTitle:(NSString *)title
+                             message:(NSString *)message
+                        initialValue:(NSString *)initialValue
+                       selectionLength:(NSUInteger)selectionLength
+{
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.alertStyle = NSAlertStyleInformational;
+    alert.messageText = title;
+    alert.informativeText = message;
+    if ([title localizedCaseInsensitiveContainsString:@"folder"]) {
+        [alert addButtonWithTitle:@"Create"];
+    } else if ([title localizedCaseInsensitiveContainsString:@"rename"]) {
+        [alert addButtonWithTitle:@"Rename"];
+    } else {
+        [alert addButtonWithTitle:@"OK"];
+    }
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0.0, 0.0, 320.0, 24.0)];
+    field.editable = YES;
+    field.selectable = YES;
+    field.bezeled = YES;
+    field.drawsBackground = YES;
+    field.usesSingleLineMode = YES;
+    field.font = [NSFont systemFontOfSize:13.0];
+    field.stringValue = initialValue ?: @"";
+    alert.accessoryView = field;
+    NSWindow *alertWindow = alert.window;
+    [alertWindow layoutIfNeeded];
+    alertWindow.initialFirstResponder = field;
+    [alertWindow makeFirstResponder:field];
+    [field selectText:nil];
+    NSUInteger safeLength = MIN(selectionLength, field.stringValue.length);
+    NSText *editor = field.currentEditor;
+    if (editor != nil) {
+        [editor setSelectedRange:NSMakeRange(0, safeLength)];
+    } else {
+        __weak NSTextField *weakField = field;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSText *lateEditor = weakField.currentEditor;
+            if (lateEditor == nil) {
+                [weakField selectText:nil];
+                lateEditor = weakField.currentEditor;
+            }
+            if (lateEditor != nil) {
+                NSUInteger length = MIN(safeLength, weakField.stringValue.length);
+                [lateEditor setSelectedRange:NSMakeRange(0, length)];
+            }
+        });
+    }
+
+    NSModalResponse response = [alert runModal];
+    [self focusTable];
+    if (response != NSAlertFirstButtonReturn) {
+        return nil;
+    }
+    return field.stringValue;
+}
+
+- (void)showInvalidNameAlert
+{
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.alertStyle = NSAlertStyleWarning;
+    alert.messageText = @"Invalid Name";
+    alert.informativeText = @"A name cannot be empty, be “.” or “..”, or contain “/”.";
+    [alert addButtonWithTitle:@"OK"];
+    [alert runModal];
+    [self focusTable];
+}
+
+#pragma mark - File operations
+
+- (void)createFolder
+{
+    if (self.currentPath.length == 0) {
+        return;
+    }
+    NSString *initialName = @"untitled folder";
+    NSString *name = [self promptForNameWithTitle:@"New Folder"
+                                          message:@"Enter a name for the new folder:"
+                                     initialValue:initialName
+                                  selectionLength:initialName.length];
+    if (name == nil) {
+        return;
+    }
+    if (![self isValidItemName:name]) {
+        [self showInvalidNameAlert];
+        return;
+    }
+    NSString *path = [self.currentPath stringByAppendingPathComponent:name];
+    [[FileOpsController sharedController] createDirectoryAtPath:path];
+}
+
+- (void)renameCurrentItem
+{
+    NSInteger row = [self currentRowIndex];
+    const FunclerEntry *entry = [self entryForRow:row];
+    if (entry == NULL) {
+        return;
+    }
+    NSString *name = [self nameForEntry:entry];
+    if (name.length == 0) {
+        return;
+    }
+    NSUInteger selectionLength = name.length;
+    NSString *extension = name.pathExtension;
+    if (extension.length > 0 && name.length > extension.length + 1) {
+        selectionLength = name.length - extension.length - 1;
+    }
+    NSString *newName = [self promptForNameWithTitle:@"Rename"
+                                             message:[NSString stringWithFormat:@"Rename “%@” to:", name]
+                                        initialValue:name
+                                     selectionLength:selectionLength];
+    if (newName == nil) {
+        return;
+    }
+    if (![self isValidItemName:newName]) {
+        [self showInvalidNameAlert];
+        return;
+    }
+    if ([newName isEqualToString:name]) {
+        return;
+    }
+    NSString *source = [self.currentPath stringByAppendingPathComponent:name];
+    NSString *destination = [self.currentPath stringByAppendingPathComponent:newName];
+    [[FileOpsController sharedController] renamePath:source toPath:destination];
+}
+
+- (void)trashSelectedItems
+{
+    NSArray<NSString *> *paths = [self actionPaths];
+    if (paths.count == 0) {
+        return;
+    }
+    [[FileOpsController sharedController] trashPaths:paths];
+}
+
+- (void)deleteSelectedItemsPermanently
+{
+    NSArray<NSString *> *paths = [self actionPaths];
+    if (paths.count == 0) {
+        return;
+    }
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.alertStyle = NSAlertStyleCritical;
+    if (paths.count == 1) {
+        alert.messageText = [NSString stringWithFormat:@"Permanently delete “%@”?",
+                                                       paths.firstObject.lastPathComponent];
+    } else {
+        alert.messageText = [NSString stringWithFormat:@"Permanently delete %lu items?",
+                                                       (unsigned long)paths.count];
+    }
+    alert.informativeText = @"This action cannot be undone. The selected items will not be moved to the Trash.";
+    [alert addButtonWithTitle:@"Delete"];
+    [alert addButtonWithTitle:@"Cancel"];
+    NSModalResponse response = [alert runModal];
+    [self focusTable];
+    if (response == NSAlertFirstButtonReturn) {
+        [[FileOpsController sharedController] deletePathsPermanently:paths];
+    }
+}
+
+- (void)copySelectedToClipboard
+{
+    NSArray<NSString *> *paths = [self actionPaths];
+    if (paths.count == 0) {
+        return;
+    }
+    [[FileOpsController sharedController] copyPathsToPasteboard:paths];
+}
+
+- (void)cutSelectedToClipboard
+{
+    NSArray<NSString *> *paths = [self actionPaths];
+    if (paths.count == 0) {
+        return;
+    }
+    [[FileOpsController sharedController] cutPathsToPasteboard:paths];
+}
+
+- (void)pasteFromClipboard
+{
+    if (self.currentPath.length == 0) {
+        return;
+    }
+    [[FileOpsController sharedController] pasteIntoDirectory:self.currentPath];
+}
+
+- (void)copySelectedToOtherPane
+{
+    PaneViewController *other = self.otherPane;
+    if (other == nil || other.currentPath.length == 0) {
+        return;
+    }
+    NSArray<NSString *> *paths = [self actionPaths];
+    if (paths.count == 0) {
+        return;
+    }
+    [[FileOpsController sharedController] copyPaths:paths toDirectory:other.currentPath];
+}
+
+- (void)moveSelectedToOtherPane
+{
+    PaneViewController *other = self.otherPane;
+    if (other == nil || other.currentPath.length == 0) {
+        return;
+    }
+    NSArray<NSString *> *paths = [self actionPaths];
+    if (paths.count == 0) {
+        return;
+    }
+    [[FileOpsController sharedController] movePaths:paths toDirectory:other.currentPath];
+}
+
+- (void)copy:(id)sender
+{
+    (void)sender;
+    if ([self isEditingText]) {
+        return;
+    }
+    [self copySelectedToClipboard];
+}
+
+- (void)cut:(id)sender
+{
+    (void)sender;
+    if ([self isEditingText]) {
+        return;
+    }
+    [self cutSelectedToClipboard];
+}
+
+- (void)paste:(id)sender
+{
+    (void)sender;
+    if ([self isEditingText]) {
+        return;
+    }
+    [self pasteFromClipboard];
+}
+
+- (void)handleFileOpsFinished:(NSNotification *)notification
+{
+    NSArray<NSString *> *directories = notification.userInfo[FunclerAffectedDirectoriesKey];
+    if (![directories isKindOfClass:[NSArray class]]) {
+        [self updateCutAppearance];
+        return;
+    }
+    NSString *current = [[self.currentPath stringByExpandingTildeInPath] stringByStandardizingPath];
+    BOOL shouldReload = NO;
+    for (id item in directories) {
+        if (![item isKindOfClass:[NSString class]]) {
+            continue;
+        }
+        NSString *directory = [[(NSString *)item stringByExpandingTildeInPath] stringByStandardizingPath];
+        if ([current isEqualToString:directory]
+            || [current hasPrefix:[directory stringByAppendingString:@"/"]]) {
+            shouldReload = YES;
+            break;
+        }
+    }
+    if (shouldReload) {
+        [self reload];
+    } else {
+        [self updateCutAppearance];
+    }
+}
+
+- (void)handleClipboardChanged:(NSNotification *)notification
+{
+    (void)notification;
+    [self updateCutAppearance];
+}
+
+- (void)resetPendingPrefixAndClearSelection
+{
+    self.pendingPrefix = @"";
+    [self clearSelectionState];
+    [[FileOpsController sharedController] clearCutState];
+    [self updateCutAppearance];
+    [self updateStatus];
 }
 
 - (BOOL)funclerTableView:(NSTableView *)tableView handleKeyDown:(NSEvent *)event
 {
     (void)tableView;
     NSEventModifierFlags modifiers = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
-    unichar character = event.charactersIgnoringModifiers.length > 0
-        ? [event.charactersIgnoringModifiers characterAtIndex:0]
-        : 0;
+    if ((modifiers & NSEventModifierFlagOption) != 0) {
+        return NO;
+    }
+    BOOL command = (modifiers & NSEventModifierFlagCommand) != 0;
+    BOOL control = (modifiers & NSEventModifierFlagControl) != 0;
+    BOOL shift = (modifiers & NSEventModifierFlagShift) != 0;
+    unsigned short keyCode = event.keyCode;
+    NSString *characters = event.charactersIgnoringModifiers;
+    unichar raw = characters.length > 0 ? [characters characterAtIndex:0] : 0;
+    unichar lower = raw;
+    if (lower >= 'A' && lower <= 'Z') {
+        lower = (unichar)(lower + ('a' - 'A'));
+    }
+    NSInteger rowCount = (NSInteger)_filteredCount;
 
-    if (event.keyCode == 48 || character == '\t') {
+    if (keyCode == 53 && !command && !control) {
+        [self resetPendingPrefixAndClearSelection];
+        return YES;
+    }
+
+    if (command && !control) {
+        [self resetPendingPrefix];
+        if (keyCode == 126) {
+            [self navigateToParent];
+            return YES;
+        }
+        if (keyCode == 51) {
+            if (shift) {
+                [self deleteSelectedItemsPermanently];
+            } else {
+                [self trashSelectedItems];
+            }
+            return YES;
+        }
+        if (lower == 'c' && !shift) {
+            [self copySelectedToClipboard];
+            return YES;
+        }
+        if (lower == 'x' && !shift) {
+            [self cutSelectedToClipboard];
+            return YES;
+        }
+        if (lower == 'v' && !shift) {
+            [self pasteFromClipboard];
+            return YES;
+        }
+        if (lower == 'r' && !shift) {
+            [self reload];
+            return YES;
+        }
+        if (lower == 'l' && !shift) {
+            [self focusPathField];
+            return YES;
+        }
+        if (lower == 'f' && !shift) {
+            [self focusFilterField];
+            return YES;
+        }
+        if (lower == 'n' && shift) {
+            [self createFolder];
+            return YES;
+        }
+        if (lower == '.' && shift) {
+            [self toggleHiddenFiles];
+            return YES;
+        }
+        return NO;
+    }
+
+    if (control && !command) {
+        [self resetPendingPrefix];
+        if (lower == 'd') {
+            [self moveCursorBy:[self halfPageRows] clearMarks:NO];
+            return YES;
+        }
+        if (lower == 'u') {
+            [self moveCursorBy:-[self halfPageRows] clearMarks:NO];
+            return YES;
+        }
+        if (lower == 'h') {
+            if ([self.delegate respondsToSelector:@selector(paneDidRequestFocusLeftPane:)]) {
+                [self.delegate paneDidRequestFocusLeftPane:self];
+            }
+            return YES;
+        }
+        if (lower == 'l') {
+            if ([self.delegate respondsToSelector:@selector(paneDidRequestFocusRightPane:)]) {
+                [self.delegate paneDidRequestFocusRightPane:self];
+            }
+            return YES;
+        }
+        return NO;
+    }
+
+    if (command && control) {
+        return NO;
+    }
+
+    if (self.pendingPrefix.length > 0) {
+        NSString *pending = self.pendingPrefix;
+        if (!shift && lower == 'g' && [pending isEqualToString:@"g"]) {
+            [self resetPendingPrefix];
+            [self moveCursorToRow:0 clearMarks:NO];
+            return YES;
+        }
+        if (!shift && lower == 'y' && [pending isEqualToString:@"y"]) {
+            [self resetPendingPrefix];
+            [self copySelectedToClipboard];
+            return YES;
+        }
+        if (!shift && lower == 'd' && [pending isEqualToString:@"d"]) {
+            [self resetPendingPrefix];
+            [self cutSelectedToClipboard];
+            return YES;
+        }
+        if (!shift && lower == 'w' && [pending isEqualToString:@"c"]) {
+            [self resetPendingPrefix];
+            [self renameCurrentItem];
+            return YES;
+        }
+        [self resetPendingPrefix];
+    }
+
+    /* Function keys and navigation keys. */
+    if (keyCode == 96) {
+        [self copySelectedToOtherPane];
+        return YES;
+    }
+    if (keyCode == 97) {
+        [self moveSelectedToOtherPane];
+        return YES;
+    }
+    if (keyCode == 98) {
+        [self createFolder];
+        return YES;
+    }
+    if (keyCode == 100) {
+        [self trashSelectedItems];
+        return YES;
+    }
+    if (keyCode == 120) {
+        [self renameCurrentItem];
+        return YES;
+    }
+    if (keyCode == 48 || raw == '\t') {
         if ([self.delegate respondsToSelector:@selector(paneDidRequestSwitchPane:)]) {
             [self.delegate paneDidRequestSwitchPane:self];
         }
         return YES;
     }
-    if (event.keyCode == 49 || character == ' ') {
+    if (keyCode == 49 || raw == ' ') {
         if ([self.delegate respondsToSelector:@selector(paneDidRequestQuickLook:)]) {
             [self.delegate paneDidRequestQuickLook:self];
         }
         return YES;
     }
-    if (event.keyCode == 36 || event.keyCode == 76 || character == '\r') {
+    if (keyCode == 36 || keyCode == 76 || raw == '\r' || raw == 3) {
         [self openSelectedItem];
         return YES;
     }
-    if (event.keyCode == 51 || event.keyCode == 117 || character == 0x7F) {
+    if (keyCode == 51 || keyCode == 117 || raw == 0x7F) {
         [self navigateToParent];
         return YES;
     }
-    if ((modifiers & NSEventModifierFlagCommand) != 0 && event.keyCode == 126) {
+    if (keyCode == 126) {
+        [self moveCursorBy:-1 clearMarks:NO];
+        return YES;
+    }
+    if (keyCode == 125) {
+        [self moveCursorBy:1 clearMarks:NO];
+        return YES;
+    }
+    if (keyCode == 123) {
         [self navigateToParent];
         return YES;
     }
+    if (keyCode == 124) {
+        [self openSelectedItem];
+        return YES;
+    }
+
+    if (shift) {
+        if (lower == 'g') {
+            [self moveCursorToRow:rowCount - 1 clearMarks:NO];
+            return YES;
+        }
+        if (lower == 'v') {
+            [self toggleMultiSelectionOrSelectAll];
+            return YES;
+        }
+        if (lower == 'y') {
+            [self copySelectedToOtherPane];
+            return YES;
+        }
+        if (lower == 'm') {
+            [self moveSelectedToOtherPane];
+            return YES;
+        }
+        if (lower == 'r') {
+            [self renameCurrentItem];
+            return YES;
+        }
+        if (lower == 'd') {
+            [self trashSelectedItems];
+            return YES;
+        }
+        if (lower == 'x') {
+            [self deleteSelectedItemsPermanently];
+            return YES;
+        }
+    }
+
+    if (raw == ':' || (keyCode == 41 && shift)) {
+        [self focusPathField];
+        return YES;
+    }
+    if (raw == '/') {
+        [self focusFilterField];
+        return YES;
+    }
+
+    if (!shift) {
+        if (lower == 'g' || lower == 'y' || lower == 'd' || lower == 'c') {
+            self.pendingPrefix = [NSString stringWithCharacters:&lower length:1];
+            [self updateStatus];
+            return YES;
+        }
+        if (lower == 'j') {
+            [self moveCursorBy:1 clearMarks:NO];
+            return YES;
+        }
+        if (lower == 'k') {
+            [self moveCursorBy:-1 clearMarks:NO];
+            return YES;
+        }
+        if (lower == 'h') {
+            [self navigateToParent];
+            return YES;
+        }
+        if (lower == 'l') {
+            [self openSelectedItem];
+            return YES;
+        }
+        if (lower == 'v') {
+            [self toggleMarkAndAdvance];
+            return YES;
+        }
+        if (lower == 'p') {
+            [self pasteFromClipboard];
+            return YES;
+        }
+        if (lower == 'a') {
+            [self createFolder];
+            return YES;
+        }
+        if (lower == 'r') {
+            [self reload];
+            return YES;
+        }
+        if (raw == '.') {
+            [self toggleHiddenFiles];
+            return YES;
+        }
+    }
+
     return NO;
 }
 
@@ -978,7 +1847,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
 - (NSURL *)selectedURL
 {
-    NSInteger row = self.tableView.selectedRow;
+    NSInteger row = [self currentRowIndex];
     const FunclerEntry *entry = [self entryForRow:row];
     if (entry == NULL) {
         return nil;

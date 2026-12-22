@@ -2,12 +2,14 @@
 #include "watcher.h"
 #include "ops.h"
 #include "power.h"
+#include "archive.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <pthread.h>
+#include <spawn.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -15,8 +17,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+extern char **environ;
 
 #define TEST_TIMEOUT_MS 3000
 #define TEST_QUIET_TIMEOUT_MS 50
@@ -1237,6 +1242,261 @@ cleanup:
     return exit_code;
 }
 
+static int run_bsdtar_selftest(char *const argv[])
+{
+    int pipe_fds[2];
+    if (pipe(pipe_fds) != 0) {
+        return -errno;
+    }
+    posix_spawn_file_actions_t actions;
+    int rc = posix_spawn_file_actions_init(&actions);
+    if (rc != 0) {
+        close(pipe_fds[0]);
+        close(pipe_fds[1]);
+        return -rc;
+    }
+    rc = posix_spawn_file_actions_adddup2(&actions, pipe_fds[1], STDOUT_FILENO);
+    if (rc == 0) {
+        rc = posix_spawn_file_actions_addclose(&actions, pipe_fds[0]);
+    }
+    if (rc == 0) {
+        rc = posix_spawn_file_actions_addclose(&actions, pipe_fds[1]);
+    }
+    pid_t pid = -1;
+    if (rc == 0) {
+        rc = posix_spawn(&pid, "/usr/bin/bsdtar", &actions, NULL, argv, environ);
+    }
+    posix_spawn_file_actions_destroy(&actions);
+    close(pipe_fds[1]);
+    if (rc != 0) {
+        close(pipe_fds[0]);
+        return -rc;
+    }
+    char discard[4096];
+    for (;;) {
+        ssize_t amount = read(pipe_fds[0], discard, sizeof(discard));
+        if (amount > 0) {
+            continue;
+        }
+        if (amount < 0 && errno == EINTR) {
+            continue;
+        }
+        if (amount < 0) {
+            rc = errno;
+        }
+        break;
+    }
+    close(pipe_fds[0]);
+    int status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(pid, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    if (waited < 0) {
+        return -errno;
+    }
+    if (rc != 0) {
+        return -rc;
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -EIO;
+}
+
+static const FunclerArchiveEntry *archive_find_path(const FunclerArchiveIndex *index,
+                                                     const char *path)
+{
+    for (size_t i = 0; i < index->count; i++) {
+        const char *candidate = funcler_archive_entry_path(index, &index->entries[i]);
+        if (candidate != NULL && strcmp(candidate, path) == 0) {
+            return &index->entries[i];
+        }
+    }
+    return NULL;
+}
+
+static bool archive_has_path(const FunclerArchiveIndex *index, const char *path)
+{
+    return archive_find_path(index, path) != NULL;
+}
+
+static int run_archive_selftest(const char *parent)
+{
+    int exit_code = 1;
+    char root[PATH_MAX];
+    char tree[PATH_MAX];
+    char subdir[PATH_MAX];
+    char nested[PATH_MAX];
+    char file_path[PATH_MAX];
+    char link_path[PATH_MAX];
+    char tar_path[PATH_MAX];
+    char zip_path[PATH_MAX];
+    char sparse_path[PATH_MAX];
+    char extract_dir[PATH_MAX];
+    char extracted[PATH_MAX];
+    FunclerArchiveIndex index;
+    FunclerArchiveIndex zip_index;
+    FunclerArchiveIndex sparse_index;
+    FunclerDirList root_list;
+    FunclerDirList sub_list;
+    FunclerDirList sparse_root;
+    FunclerDirList sparse_sub;
+    FunclerDirList filtered;
+    memset(&index, 0, sizeof(index));
+    memset(&zip_index, 0, sizeof(zip_index));
+    memset(&sparse_index, 0, sizeof(sparse_index));
+    memset(&root_list, 0, sizeof(root_list));
+    memset(&sub_list, 0, sizeof(sub_list));
+    memset(&sparse_root, 0, sizeof(sparse_root));
+    memset(&sparse_sub, 0, sizeof(sparse_sub));
+    memset(&filtered, 0, sizeof(filtered));
+
+#define ARCHIVE_CHECK(cond, msg)                                                \
+    do {                                                                        \
+        if (!(cond)) {                                                          \
+            fprintf(stderr, "selftest(archive): FAIL (line %d): %s\\n",       \
+                    __LINE__, (msg));                                            \
+            goto cleanup;                                                       \
+        }                                                                       \
+    } while (0)
+
+    ARCHIVE_CHECK(snprintf(root, sizeof(root), "%s/archive", parent) < (int)sizeof(root),
+                  "archive selftest path too long");
+    ARCHIVE_CHECK(mkdir(root, 0700) == 0, "cannot create archive test root");
+    ARCHIVE_CHECK(snprintf(tree, sizeof(tree), "%s/tree", root) < (int)sizeof(tree),
+                  "tree path too long");
+    ARCHIVE_CHECK(snprintf(subdir, sizeof(subdir), "%s/sub", tree) < (int)sizeof(subdir),
+                  "subdir path too long");
+    ARCHIVE_CHECK(snprintf(nested, sizeof(nested), "%s/deep", subdir) < (int)sizeof(nested),
+                  "nested path too long");
+    ARCHIVE_CHECK(mkdir(tree, 0700) == 0 && mkdir(subdir, 0700) == 0
+                      && mkdir(nested, 0700) == 0,
+                  "cannot create archive source directories");
+    ARCHIVE_CHECK(snprintf(file_path, sizeof(file_path), "%s/with space.txt", nested)
+                      < (int)sizeof(file_path), "archive file path too long");
+    ARCHIVE_CHECK(write_file(file_path, "archive payload\n") == 0,
+                  "cannot create archive source file");
+    ARCHIVE_CHECK(snprintf(link_path, sizeof(link_path), "%s/link -> target", nested)
+                      < (int)sizeof(link_path), "archive symlink path too long");
+    ARCHIVE_CHECK(symlink("with space.txt", link_path) == 0,
+                  "cannot create archive source symlink");
+    ARCHIVE_CHECK(snprintf(tar_path, sizeof(tar_path), "%s/test.tar.gz", root)
+                      < (int)sizeof(tar_path), "tar path too long");
+    ARCHIVE_CHECK(snprintf(zip_path, sizeof(zip_path), "%s/test.zip", root)
+                      < (int)sizeof(zip_path), "zip path too long");
+    ARCHIVE_CHECK(snprintf(sparse_path, sizeof(sparse_path), "%s/sparse.tar.gz", root)
+                      < (int)sizeof(sparse_path), "sparse archive path too long");
+    char *tar_argv[] = { "bsdtar", "-czf", tar_path, "-C", tree, ".", NULL };
+    ARCHIVE_CHECK(run_bsdtar_selftest(tar_argv) == 0, "cannot create tar.gz test archive");
+    char *zip_argv[] = { "bsdtar", "-a", "-cf", zip_path, "-C", tree, ".", NULL };
+    ARCHIVE_CHECK(run_bsdtar_selftest(zip_argv) == 0, "cannot create zip test archive");
+    char *sparse_argv[] = { "bsdtar", "-czf", sparse_path, "-C", tree,
+                            "sub/deep/with space.txt", NULL };
+    ARCHIVE_CHECK(run_bsdtar_selftest(sparse_argv) == 0,
+                  "cannot create sparse archive for synthesized directories");
+    ARCHIVE_CHECK(funcler_archive_is_supported(tar_path)
+                      && funcler_archive_is_supported(zip_path)
+                      && funcler_archive_is_supported("SAMPLE.TAR.XZ")
+                      && funcler_archive_is_supported("sample.TAR")
+                      && funcler_archive_is_supported("sample.TGZ")
+                      && funcler_archive_is_supported("sample.TBZ2")
+                      && funcler_archive_is_supported("sample.TXz")
+                      && funcler_archive_is_supported("sample.tar.bz2")
+                      && !funcler_archive_is_supported("sample.tar.gz.bak"),
+                  "supported-extension check failed");
+
+    {
+        FunclerOpControl cancelled;
+        FunclerArchiveIndex cancelled_index;
+        memset(&cancelled_index, 0, sizeof(cancelled_index));
+        ARCHIVE_CHECK(funcler_op_control_init(&cancelled) == 0,
+                      "cannot initialize archive cancellation control");
+        funcler_op_control_cancel(&cancelled);
+        int cancel_rc = funcler_archive_index_read(tar_path, &cancelled, &cancelled_index);
+        funcler_op_control_destroy(&cancelled);
+        ARCHIVE_CHECK(cancel_rc == -ECANCELED && cancelled_index.entries == NULL,
+                      "archive index cancellation must terminate child and leave empty index");
+    }
+    ARCHIVE_CHECK(funcler_archive_index_read(tar_path, NULL, &index) == 0,
+                  "cannot read tar archive index");
+    ARCHIVE_CHECK(archive_has_path(&index, "sub/deep/with space.txt"),
+                  "tar index must normalize paths and preserve spaces");
+    const FunclerArchiveEntry *link_entry = archive_find_path(&index, "sub/deep/link -> target");
+    ARCHIVE_CHECK(link_entry != NULL && link_entry->type == FUNCLER_ENTRY_SYMLINK,
+                  "symlink names with spaces and arrows must parse correctly");
+    ARCHIVE_CHECK(funcler_archive_index_read(zip_path, NULL, &zip_index) == 0
+                      && archive_has_path(&zip_index, "sub/deep/with space.txt"),
+                  "cannot read zip archive index");
+    ARCHIVE_CHECK(funcler_archive_list_dir(&index, "", &root_list) == 0,
+                  "cannot list archive root");
+    ARCHIVE_CHECK(find_entry(&root_list, "sub") != NULL
+                      && find_entry(&root_list, "sub")->type == FUNCLER_ENTRY_DIR,
+                  "archive root listing is missing synthesized sub directory");
+    funcler_dir_sort(&root_list, FUNCLER_SORT_NAME, true, true);
+    uint32_t root_indices[16];
+    size_t root_matches = funcler_dir_filter(&root_list, "sub", false, root_indices, 16);
+    ARCHIVE_CHECK(root_matches == 1, "archive root filtering failed");
+    ARCHIVE_CHECK(funcler_archive_list_dir(&index, "sub/deep", &sub_list) == 0,
+                  "cannot list archive nested directory");
+    ARCHIVE_CHECK(find_entry(&sub_list, "with space.txt") != NULL,
+                  "nested listing must preserve spaces in member names");
+    funcler_dir_sort(&sub_list, FUNCLER_SORT_MTIME, false, true);
+    uint32_t sub_indices[16];
+    size_t sub_matches = funcler_dir_filter(&sub_list, "space", false, sub_indices, 16);
+    ARCHIVE_CHECK(sub_matches == 1, "nested archive filtering failed");
+
+    ARCHIVE_CHECK(funcler_archive_index_read(sparse_path, NULL, &sparse_index) == 0,
+                  "cannot read sparse archive index");
+    ARCHIVE_CHECK(!archive_has_path(&sparse_index, "sub")
+                      && !archive_has_path(&sparse_index, "sub/deep"),
+                  "sparse archive unexpectedly contains explicit parent directories");
+    ARCHIVE_CHECK(funcler_archive_list_dir(&sparse_index, "", &sparse_root) == 0,
+                  "cannot synthesize sparse archive root listing");
+    ARCHIVE_CHECK(find_entry(&sparse_root, "sub") != NULL
+                      && find_entry(&sparse_root, "sub")->type == FUNCLER_ENTRY_DIR,
+                  "missing parent directory was not synthesized");
+    ARCHIVE_CHECK(funcler_archive_list_dir(&sparse_index, "sub", &sparse_sub) == 0
+                      && find_entry(&sparse_sub, "deep") != NULL
+                      && find_entry(&sparse_sub, "deep")->type == FUNCLER_ENTRY_DIR,
+                  "missing intermediate directory was not synthesized");
+
+    ARCHIVE_CHECK(snprintf(extract_dir, sizeof(extract_dir), "%s/extracted", root)
+                      < (int)sizeof(extract_dir), "extract path too long");
+    ARCHIVE_CHECK(mkdir(extract_dir, 0700) == 0, "cannot create extraction directory");
+    ARCHIVE_CHECK(funcler_archive_extract_member(tar_path, "sub/deep/with space.txt",
+                                                  extract_dir, NULL, extracted,
+                                                  sizeof(extracted)) == 0,
+                  "cannot extract archive member");
+    ARCHIVE_CHECK(file_equals(extracted, "archive payload\n"),
+                  "extracted archive member contents mismatch");
+    ARCHIVE_CHECK(funcler_archive_extract_member(tar_path, "sub/deep/with space.txt",
+                                                  extract_dir, NULL, extracted,
+                                                  sizeof(extracted)) == -EEXIST,
+                  "extract must refuse to overwrite existing files");
+    char unsafe_parent[PATH_MAX];
+    ARCHIVE_CHECK(snprintf(unsafe_parent, sizeof(unsafe_parent), "%s/unsafe", extract_dir)
+                      < (int)sizeof(unsafe_parent), "unsafe parent path too long");
+    ARCHIVE_CHECK(symlink("/tmp", unsafe_parent) == 0, "cannot create unsafe extraction symlink");
+    ARCHIVE_CHECK(funcler_archive_extract_member(tar_path, "unsafe/escape", extract_dir,
+                                                  NULL, extracted, sizeof(extracted)) == -EPERM,
+                  "extract must reject symlinked destination parents");
+    ARCHIVE_CHECK(funcler_archive_extract_member(tar_path, "../escape", extract_dir,
+                                                  NULL, extracted, sizeof(extracted)) == -EINVAL,
+                  "extract must reject parent traversal");
+    exit_code = 0;
+
+cleanup:
+    funcler_archive_index_free(&index);
+    funcler_archive_index_free(&zip_index);
+    funcler_archive_index_free(&sparse_index);
+    funcler_dir_free(&root_list);
+    funcler_dir_free(&sub_list);
+    funcler_dir_free(&sparse_root);
+    funcler_dir_free(&sparse_sub);
+    funcler_dir_free(&filtered);
+    (void)funcler_op_delete_recursive(root, NULL, NULL, NULL);
+#undef ARCHIVE_CHECK
+    return exit_code;
+}
+
 static int run_selftest(void)
 {
     int exit_code = 1;
@@ -1433,6 +1693,7 @@ static int run_selftest(void)
 
     SELFTEST_CHECK(run_ops_selftest(dir) == 0, "operations selftest failed");
     SELFTEST_CHECK(run_power_selftest(dir) == 0, "power selftest failed");
+    SELFTEST_CHECK(run_archive_selftest(dir) == 0, "archive selftest failed");
 
     ok = true;
 

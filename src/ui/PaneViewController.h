@@ -13,6 +13,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)paneDidRequestQuickLook:(PaneViewController *)pane;
 - (void)paneDidRequestSearch:(PaneViewController *)pane;
 - (void)paneDidRequestBatchRename:(PaneViewController *)pane;
+- (void)paneDidRequestCloseWindow:(PaneViewController *)pane;
+- (void)pane:(PaneViewController *)pane didRequestArchivePreviewURL:(NSURL *)url;
 @end
 
 /* One file-manager pane: path field, live filter, virtualized table,
@@ -22,6 +24,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, weak, nullable) id<PaneViewControllerDelegate> delegate;
 @property (nonatomic, weak, nullable) PaneViewController *otherPane;
 @property (nonatomic, copy, readonly) NSString *currentPath;
+@property (nonatomic, assign, readonly, getter=isBrowsingArchive) BOOL browsingArchive;
+@property (nonatomic, assign, readonly) NSUInteger tabCount;
 @property (nonatomic, assign) BOOL showHidden; /* default NO */
 @property (nonatomic, assign, getter=isActive) BOOL active;
 @property (nonatomic, copy, readonly, nullable) NSURL *selectedURL;
@@ -54,6 +58,12 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)openInTerminal;
 - (void)revealPath:(NSString *)path;
 - (NSArray<NSString *> *)selectedItemNames;
+- (void)newTab;
+- (void)closeCurrentTab;
+- (void)selectNextTab;
+- (void)selectPreviousTab;
+- (void)quickLookSelectedItem;
+- (void)showArchiveReadOnlyStatus;
 
 @end
 

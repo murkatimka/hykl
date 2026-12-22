@@ -8,6 +8,7 @@
 #import <unistd.h>
 
 #import "FileOpsController.h"
+#import "archive.h"
 #import "power.h"
 #import "vfs.h"
 
@@ -130,6 +131,29 @@ static NSString *FunclerFormatDate(int64_t seconds)
     return result != nil ? result : @"";
 }
 
+@interface FunclerPaneTabState : NSObject
+@property (nonatomic, copy) NSString *path;
+@property (nonatomic, copy) NSString *filter;
+@property (nonatomic, assign) BOOL showHidden;
+@property (nonatomic, assign) FunclerSortKey sortKey;
+@property (nonatomic, assign) BOOL ascending;
+@property (nonatomic, copy, nullable) NSString *archivePath;
+@property (nonatomic, copy) NSString *innerDirectory;
+@property (nonatomic, copy, nullable) NSString *selectedName;
+@property (nonatomic, assign) FunclerArchiveIndex *archiveIndex;
+@end
+
+@implementation FunclerPaneTabState
+- (void)dealloc
+{
+    if (_archiveIndex != NULL) {
+        funcler_archive_index_free(_archiveIndex);
+        free(_archiveIndex);
+        _archiveIndex = NULL;
+    }
+}
+@end
+
 @interface PaneViewController () <NSTableViewDataSource, NSTableViewDelegate,
                                  NSSearchFieldDelegate, FunclerTableViewEvents>
 {
@@ -154,6 +178,14 @@ static NSString *FunclerFormatDate(int64_t seconds)
 @property (nonatomic, strong) NSTextField *pathField;
 @property (nonatomic, strong) NSSearchField *filterField;
 @property (nonatomic, strong) NSTextField *statusField;
+@property (nonatomic, strong) NSStackView *tabBar;
+@property (nonatomic, strong) NSMutableArray<FunclerPaneTabState *> *tabs;
+@property (nonatomic, assign) NSUInteger activeTabIndex;
+@property (nonatomic, copy, nullable) NSString *archivePath;
+@property (nonatomic, copy) NSString *innerDirectory;
+@property (nonatomic, assign) FunclerArchiveIndex *archiveIndex;
+@property (nonatomic, assign) FunclerOpControl *archiveLoadControl;
+@property (nonatomic, copy, nullable) NSString *transientStatus;
 @property (nonatomic, strong) dispatch_queue_t loadQueue;
 @property (nonatomic, strong) dispatch_queue_t watchQueue;
 @property (nonatomic, strong, nullable) dispatch_source_t watcherSource;
@@ -169,6 +201,16 @@ static NSString *FunclerFormatDate(int64_t seconds)
 @property (nonatomic, copy, nullable) NSString *pendingRevealName;
 
 - (void)loadPath:(NSString *)path;
+- (void)loadArchiveDirectory:(NSString *)innerDirectory reloadIndex:(BOOL)reloadIndex;
+- (void)enterArchiveAtPath:(NSString *)path;
+- (void)finishArchiveList:(FunclerDirList)list error:(int)error generation:(uint64_t)generation
+                    state:(FunclerPaneTabState *)state loadedIndex:(FunclerArchiveIndex *)loadedIndex;
+- (void)syncActiveTabState;
+- (void)refreshTabBar;
+- (void)archiveReadOnly;
+- (NSArray<NSString *> *)selectedArchiveMembers;
+- (void)extractSelectedArchiveMemberForPreview:(BOOL)preview;
+- (void)finishExtractedArchiveURL:(NSURL *)url preview:(BOOL)preview;
 - (void)finishLoadingList:(FunclerDirList)list
                     error:(int)error
                      path:(NSString *)path
@@ -251,6 +293,21 @@ static NSString *FunclerFormatDate(int64_t seconds)
         _compareEnabled = NO;
         _sizeGeneration = 0;
         _folderSizeCache = [NSMutableDictionary dictionary];
+        _tabs = [NSMutableArray array];
+        _activeTabIndex = 0;
+        _archivePath = nil;
+        _innerDirectory = @"";
+        _archiveIndex = NULL;
+        _archiveLoadControl = NULL;
+        _transientStatus = nil;
+        FunclerPaneTabState *initialTab = [[FunclerPaneTabState alloc] init];
+        initialTab.path = _currentPath;
+        initialTab.filter = @"";
+        initialTab.showHidden = _showHidden;
+        initialTab.sortKey = _sortKey;
+        initialTab.ascending = _sortAscending;
+        initialTab.innerDirectory = @"";
+        [_tabs addObject:initialTab];
         _loadGeneration = 0;
         _watcherGeneration = 0;
         _iconCache = [NSMutableDictionary dictionary];
@@ -285,6 +342,10 @@ static NSString *FunclerFormatDate(int64_t seconds)
         funcler_op_control_cancel(_sizeControl);
         _sizeControl = NULL;
     }
+    if (_archiveLoadControl != NULL) {
+        funcler_op_control_cancel(_archiveLoadControl);
+        _archiveLoadControl = NULL;
+    }
     funcler_dir_free(&_dirList);
     free(_filteredIndices);
     _filteredIndices = NULL;
@@ -304,6 +365,17 @@ static NSString *FunclerFormatDate(int64_t seconds)
     [super viewDidLoad];
 
     FunclerPaneView *root = (FunclerPaneView *)self.view;
+
+    NSStackView *tabBar = [[NSStackView alloc] initWithFrame:NSZeroRect];
+    tabBar.translatesAutoresizingMaskIntoConstraints = NO;
+    tabBar.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    tabBar.alignment = NSLayoutAttributeCenterY;
+    tabBar.spacing = 4.0;
+
+    NSButton *addTabButton = [NSButton buttonWithTitle:@"+" target:self action:@selector(newTabAction:)];
+    addTabButton.bezelStyle = NSBezelStyleSmallSquare;
+    addTabButton.font = [NSFont systemFontOfSize:11.0];
+    [tabBar addArrangedSubview:addTabButton];
 
     NSTextField *pathField = [[NSTextField alloc] initWithFrame:NSZeroRect];
     pathField.translatesAutoresizingMaskIntoConstraints = NO;
@@ -384,13 +456,19 @@ static NSString *FunclerFormatDate(int64_t seconds)
     statusField.font = [NSFont systemFontOfSize:11.0];
     statusField.textColor = [NSColor secondaryLabelColor];
 
+    [root addSubview:tabBar];
     [root addSubview:pathField];
     [root addSubview:filterField];
     [root addSubview:scrollView];
     [root addSubview:statusField];
 
     [NSLayoutConstraint activateConstraints:@[
-        [pathField.topAnchor constraintEqualToAnchor:root.topAnchor constant:8.0],
+        [tabBar.topAnchor constraintEqualToAnchor:root.topAnchor constant:4.0],
+        [tabBar.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:8.0],
+        [tabBar.trailingAnchor constraintLessThanOrEqualToAnchor:root.trailingAnchor constant:-8.0],
+        [tabBar.heightAnchor constraintEqualToConstant:24.0],
+
+        [pathField.topAnchor constraintEqualToAnchor:tabBar.bottomAnchor constant:2.0],
         [pathField.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:8.0],
         [pathField.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-8.0],
         [pathField.heightAnchor constraintEqualToConstant:24.0],
@@ -410,6 +488,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
         [statusField.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-6.0],
     ]];
 
+    self.tabBar = tabBar;
     self.pathField = pathField;
     self.filterField = filterField;
     self.scrollView = scrollView;
@@ -421,6 +500,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
     self.updatingSortDescriptors = NO;
 
     [self updateActiveAppearance];
+    [self refreshTabBar];
     [self loadPath:self.currentPath];
 }
 
@@ -450,6 +530,188 @@ static NSString *FunclerFormatDate(int64_t seconds)
     }
 }
 
+#pragma mark - Tabs
+
+- (NSUInteger)tabCount
+{
+    return self.tabs.count;
+}
+
+- (BOOL)isBrowsingArchive
+{
+    return self.archivePath.length > 0;
+}
+
+- (void)syncActiveTabState
+{
+    if (self.activeTabIndex >= self.tabs.count) {
+        return;
+    }
+    FunclerPaneTabState *state = self.tabs[self.activeTabIndex];
+    state.path = self.currentPath ?: @"";
+    state.filter = self.filterField.stringValue ?: @"";
+    state.showHidden = self.showHidden;
+    state.sortKey = self.sortKey;
+    state.ascending = self.sortAscending;
+    state.archivePath = self.archivePath;
+    state.innerDirectory = self.innerDirectory ?: @"";
+    state.selectedName = [self selectedEntryName];
+    if (self.archiveIndex != NULL) {
+        state.archiveIndex = self.archiveIndex;
+    }
+}
+
+- (NSString *)tabTitleForState:(FunclerPaneTabState *)state
+{
+    NSString *base = state.archivePath.length > 0 ? state.archivePath.lastPathComponent
+                                                   : state.path.lastPathComponent;
+    if (base.length == 0) {
+        base = state.path.length > 0 ? state.path : @"Home";
+    }
+    if (state.archivePath.length > 0 && state.innerDirectory.length > 0) {
+        return [NSString stringWithFormat:@"%@ / %@", base, state.innerDirectory.lastPathComponent];
+    }
+    return base;
+}
+
+- (void)refreshTabBar
+{
+    if (self.tabBar == nil) {
+        return;
+    }
+    NSView *plusButton = self.tabBar.arrangedSubviews.lastObject;
+    while (self.tabBar.arrangedSubviews.count > 1) {
+        NSView *view = self.tabBar.arrangedSubviews.firstObject;
+        [self.tabBar removeArrangedSubview:view];
+        [view removeFromSuperview];
+    }
+    self.tabBar.hidden = self.tabs.count < 2;
+    if (self.tabs.count < 2) {
+        return;
+    }
+    for (NSUInteger i = 0; i < self.tabs.count; i++) {
+        FunclerPaneTabState *state = self.tabs[i];
+        NSButton *button = [NSButton buttonWithTitle:[self tabTitleForState:state]
+                                               target:self
+                                               action:@selector(tabButtonAction:)];
+        button.tag = (NSInteger)i;
+        button.bezelStyle = NSBezelStyleTexturedRounded;
+        button.font = [NSFont systemFontOfSize:11.0];
+        button.contentTintColor = i == self.activeTabIndex ? [NSColor controlAccentColor]
+                                                           : [NSColor secondaryLabelColor];
+        [self.tabBar insertArrangedSubview:button atIndex:self.tabBar.arrangedSubviews.count - 1];
+    }
+    (void)plusButton;
+}
+
+- (void)tabButtonAction:(NSButton *)sender
+{
+    if (sender.tag >= 0) {
+        [self activateTabAtIndex:(NSUInteger)sender.tag];
+    }
+}
+
+- (void)newTabAction:(id)sender
+{
+    (void)sender;
+    [self newTab];
+}
+
+- (void)activateTabAtIndex:(NSUInteger)index
+{
+    if (index >= self.tabs.count || index == self.activeTabIndex) {
+        return;
+    }
+    [self syncActiveTabState];
+    self.activeTabIndex = index;
+    FunclerPaneTabState *state = self.tabs[index];
+    self.currentPath = state.path;
+    self.showHidden = state.showHidden;
+    self.sortKey = state.sortKey;
+    self.sortAscending = state.ascending;
+    self.archivePath = state.archivePath;
+    self.innerDirectory = state.innerDirectory ?: @"";
+    self.archiveIndex = state.archiveIndex;
+    self.filterField.stringValue = state.filter ?: @"";
+    self.pathField.stringValue = self.archivePath.length > 0
+        ? [NSString stringWithFormat:@"%@::/%@", self.archivePath, self.innerDirectory]
+        : self.currentPath;
+    self.pendingRevealDirectory = nil;
+    self.pendingRevealName = state.selectedName;
+    self.transientStatus = nil;
+    [self refreshTabBar];
+    if (self.archivePath.length > 0) {
+        [self loadArchiveDirectory:self.innerDirectory reloadIndex:(self.archiveIndex == NULL)];
+    } else {
+        [self loadPath:self.currentPath];
+    }
+}
+
+- (void)newTab
+{
+    [self syncActiveTabState];
+    FunclerPaneTabState *current = self.tabs[self.activeTabIndex];
+    FunclerPaneTabState *state = [[FunclerPaneTabState alloc] init];
+    state.path = current.path;
+    state.filter = current.filter;
+    state.showHidden = current.showHidden;
+    state.sortKey = current.sortKey;
+    state.ascending = current.ascending;
+    state.archivePath = current.archivePath;
+    state.innerDirectory = current.innerDirectory;
+    state.selectedName = current.selectedName;
+    [self.tabs addObject:state];
+    NSUInteger newIndex = self.tabs.count - 1;
+    self.activeTabIndex = newIndex;
+    self.currentPath = state.path;
+    self.archivePath = state.archivePath;
+    self.innerDirectory = state.innerDirectory;
+    self.archiveIndex = NULL;
+    self.showHidden = state.showHidden;
+    self.sortKey = state.sortKey;
+    self.sortAscending = state.ascending;
+    self.filterField.stringValue = state.filter ?: @"";
+    self.pendingRevealName = state.selectedName;
+    [self refreshTabBar];
+    if (self.archivePath.length > 0) {
+        [self loadArchiveDirectory:self.innerDirectory reloadIndex:YES];
+    } else {
+        [self loadPath:self.currentPath];
+    }
+}
+
+- (void)closeCurrentTab
+{
+    if (self.tabs.count <= 1) {
+        return;
+    }
+    [self syncActiveTabState];
+    [self.tabs removeObjectAtIndex:self.activeTabIndex];
+    if (self.activeTabIndex >= self.tabs.count) {
+        self.activeTabIndex = self.tabs.count - 1;
+    }
+    NSUInteger target = self.activeTabIndex;
+    self.activeTabIndex = NSNotFound;
+    [self activateTabAtIndex:target];
+}
+
+- (void)selectNextTab
+{
+    if (self.tabs.count < 2) {
+        return;
+    }
+    [self activateTabAtIndex:(self.activeTabIndex + 1) % self.tabs.count];
+}
+
+- (void)selectPreviousTab
+{
+    if (self.tabs.count < 2) {
+        return;
+    }
+    NSUInteger previous = self.activeTabIndex == 0 ? self.tabs.count - 1 : self.activeTabIndex - 1;
+    [self activateTabAtIndex:previous];
+}
+
 #pragma mark - Navigation
 
 - (void)navigateToPath:(NSString *)path
@@ -470,6 +732,28 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
 - (void)navigateToParent
 {
+    if (self.isBrowsingArchive) {
+        if (self.innerDirectory.length > 0) {
+            NSString *leavingName = self.innerDirectory.lastPathComponent;
+            NSString *parentInner = [self.innerDirectory stringByDeletingLastPathComponent];
+            if ([parentInner isEqualToString:@"."]) {
+                parentInner = @"";
+            }
+            self.innerDirectory = parentInner;
+            self.pendingRevealName = leavingName;
+            [self loadArchiveDirectory:parentInner reloadIndex:NO];
+            return;
+        }
+        NSString *archive = self.archivePath;
+        NSString *parentDirectory = archive.stringByDeletingLastPathComponent;
+        self.pendingRevealDirectory = parentDirectory;
+        self.pendingRevealName = archive.lastPathComponent;
+        self.archivePath = nil;
+        self.archiveIndex = NULL;
+        self.innerDirectory = @"";
+        [self navigateToPath:parentDirectory];
+        return;
+    }
     NSString *current = self.currentPath;
     if (current.length == 0) {
         return;
@@ -483,6 +767,13 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
 - (void)reload
 {
+    if (self.isBrowsingArchive) {
+        if (self.activeTabIndex < self.tabs.count) {
+            self.tabs[self.activeTabIndex].selectedName = [self selectedEntryName];
+        }
+        [self loadArchiveDirectory:self.innerDirectory reloadIndex:YES];
+        return;
+    }
     if (self.currentPath.length == 0) {
         return;
     }
@@ -498,6 +789,14 @@ static NSString *FunclerFormatDate(int64_t seconds)
 - (void)loadPath:(NSString *)path
 {
     BOOL pathChanged = ![self.currentPath isEqualToString:path];
+    if (self.archiveLoadControl != NULL) {
+        funcler_op_control_cancel(self.archiveLoadControl);
+        self.archiveLoadControl = NULL;
+    }
+    self.archivePath = nil;
+    self.innerDirectory = @"";
+    self.archiveIndex = NULL;
+    self.transientStatus = nil;
     if (pathChanged && self.tableView != nil) {
         [self clearList];
     }
@@ -509,6 +808,13 @@ static NSString *FunclerFormatDate(int64_t seconds)
     }
     self.currentPath = [path copy];
     self.pathField.stringValue = self.currentPath;
+    if (self.activeTabIndex < self.tabs.count) {
+        FunclerPaneTabState *state = self.tabs[self.activeTabIndex];
+        state.path = self.currentPath;
+        state.archivePath = nil;
+        state.innerDirectory = @"";
+    }
+    [self refreshTabBar];
     self.lastError = 0;
     self.loadGeneration += 1;
     uint64_t generation = self.loadGeneration;
@@ -544,6 +850,150 @@ static NSString *FunclerFormatDate(int64_t seconds)
                                 ascending:ascending];
         });
     });
+}
+
+- (void)loadArchiveDirectory:(NSString *)innerDirectory reloadIndex:(BOOL)reloadIndex
+{
+    if (!self.isBrowsingArchive || self.activeTabIndex >= self.tabs.count) {
+        return;
+    }
+    FunclerPaneTabState *state = self.tabs[self.activeTabIndex];
+    if (self.archiveLoadControl != NULL) {
+        funcler_op_control_cancel(self.archiveLoadControl);
+        self.archiveLoadControl = NULL;
+    }
+    [self.folderSizeCache removeAllObjects];
+    [self cancelSizeTask];
+    self.innerDirectory = innerDirectory ?: @"";
+    self.currentPath = self.archivePath;
+    state.path = self.currentPath;
+    state.archivePath = self.archivePath;
+    state.innerDirectory = self.innerDirectory;
+    state.filter = self.filterField.stringValue ?: @"";
+    state.showHidden = self.showHidden;
+    state.sortKey = self.sortKey;
+    state.ascending = self.sortAscending;
+    [self clearList];
+    self.pathField.stringValue = [NSString stringWithFormat:@"%@::/%@", self.archivePath,
+                                                               self.innerDirectory];
+    [self refreshTabBar];
+    self.lastError = 0;
+    self.transientStatus = nil;
+    self.loadGeneration++;
+    uint64_t generation = self.loadGeneration;
+    NSString *archive = [self.archivePath copy];
+    NSString *inner = [self.innerDirectory copy];
+    [self startWatcherForPath:archive];
+
+    FunclerArchiveIndex *cachedIndex = state.archiveIndex;
+    BOOL needsIndex = reloadIndex || cachedIndex == NULL;
+    FunclerArchiveIndex *newIndex = needsIndex ? calloc(1, sizeof(*newIndex)) : NULL;
+    FunclerOpControl *control = needsIndex ? malloc(sizeof(*control)) : NULL;
+    if (needsIndex && (newIndex == NULL || control == NULL)) {
+        free(newIndex);
+        free(control);
+        self.lastError = -ENOMEM;
+        [self updateStatus];
+        return;
+    }
+    if (needsIndex && funcler_op_control_init(control) != 0) {
+        free(newIndex);
+        free(control);
+        self.lastError = -ENOMEM;
+        [self updateStatus];
+        return;
+    }
+    if (needsIndex) {
+        self.archiveLoadControl = control;
+    }
+    FunclerArchiveIndex *existingIndex = needsIndex ? NULL : cachedIndex;
+    FunclerSortKey key = self.sortKey;
+    BOOL ascending = self.sortAscending;
+    __weak PaneViewController *weakSelf = self;
+    dispatch_async(self.loadQueue, ^{
+        FunclerArchiveIndex *index = existingIndex;
+        int error = needsIndex
+            ? funcler_archive_index_read(archive.fileSystemRepresentation, control, newIndex) : 0;
+        if (error == 0 && needsIndex) {
+            index = newIndex;
+        }
+        __block FunclerDirList list;
+        memset(&list, 0, sizeof(list));
+        if (error == 0) {
+            error = funcler_archive_list_dir(index, inner.UTF8String, &list);
+        }
+        if (error == 0) {
+            funcler_dir_sort(&list, key, ascending ? true : false, true);
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            PaneViewController *strong = weakSelf;
+            if (needsIndex) {
+                if (strong != nil && strong.archiveLoadControl == control) {
+                    strong.archiveLoadControl = NULL;
+                }
+                funcler_op_control_destroy(control);
+                free(control);
+            }
+            if (strong == nil) {
+                funcler_dir_free(&list);
+                if (needsIndex) {
+                    funcler_archive_index_free(newIndex);
+                    free(newIndex);
+                }
+                return;
+            }
+            [strong finishArchiveList:list error:error generation:generation state:state
+                          loadedIndex:needsIndex && error == 0 ? newIndex : NULL];
+            if (needsIndex && error != 0) {
+                funcler_archive_index_free(newIndex);
+                free(newIndex);
+            }
+        });
+    });
+}
+
+- (void)finishArchiveList:(FunclerDirList)list error:(int)error generation:(uint64_t)generation
+                    state:(FunclerPaneTabState *)state loadedIndex:(FunclerArchiveIndex *)loadedIndex
+{
+    if (generation != self.loadGeneration || self.activeTabIndex >= self.tabs.count
+        || state != self.tabs[self.activeTabIndex] || !self.isBrowsingArchive) {
+        funcler_dir_free(&list);
+        if (loadedIndex != NULL) {
+            funcler_archive_index_free(loadedIndex);
+            free(loadedIndex);
+        }
+        return;
+    }
+    if (error != 0) {
+        funcler_dir_free(&list);
+        self.lastError = error;
+        [self clearList];
+        [self updateStatus];
+        return;
+    }
+    if (loadedIndex != NULL && loadedIndex != state.archiveIndex) {
+        if (state.archiveIndex != NULL) {
+            funcler_archive_index_free(state.archiveIndex);
+            free(state.archiveIndex);
+        }
+        state.archiveIndex = loadedIndex;
+    }
+    self.archiveIndex = state.archiveIndex;
+    NSString *selectedName = self.pendingRevealName ?: state.selectedName;
+    self.pendingRevealName = nil;
+    funcler_dir_free(&_dirList);
+    [self clearDiff];
+    _dirList = list;
+    self.lastError = 0;
+    [self recomputeFilter];
+    [self.tableView reloadData];
+    [self updateCutAppearance];
+    if (selectedName.length > 0) {
+        [self selectEntryNamed:selectedName];
+    } else {
+        [self clearSelectionState];
+    }
+    [self updateStatus];
 }
 
 - (void)finishLoadingList:(FunclerDirList)list
@@ -583,6 +1033,9 @@ static NSString *FunclerFormatDate(int64_t seconds)
     if (self.pendingRevealDirectory != nil && [self.pendingRevealDirectory isEqualToString:path]) {
         selectedName = self.pendingRevealName;
         self.pendingRevealDirectory = nil;
+        self.pendingRevealName = nil;
+    } else if (self.pendingRevealDirectory == nil && self.pendingRevealName != nil) {
+        selectedName = self.pendingRevealName;
         self.pendingRevealName = nil;
     } else {
         selectedName = [self selectedEntryName];
@@ -789,6 +1242,9 @@ static NSString *FunclerFormatDate(int64_t seconds)
                 }
             }
         }
+    }
+    if (self.transientStatus.length > 0) {
+        [status appendFormat:@" | %@", self.transientStatus];
     }
     if (self.pendingPrefix.length > 0) {
         self.statusField.stringValue = [NSString stringWithFormat:@"[%@] %@", self.pendingPrefix, status];
@@ -1070,10 +1526,33 @@ static NSString *FunclerFormatDate(int64_t seconds)
         [marks removeIndex:(NSUInteger)anchor];
         self.markedRows = marks;
     }
+    if (self.activeTabIndex < self.tabs.count) {
+        self.tabs[self.activeTabIndex].selectedName = [self selectedEntryName];
+    }
     [self updateStatus];
 }
 
 #pragma mark - Opening items
+
+- (void)enterArchiveAtPath:(NSString *)path
+{
+    NSString *standardized = [[path stringByExpandingTildeInPath] stringByStandardizingPath];
+    if (!funcler_archive_is_supported(standardized.fileSystemRepresentation)) {
+        return;
+    }
+    FunclerPaneTabState *state = self.tabs[self.activeTabIndex];
+    BOOL sameArchive = [state.archivePath isEqualToString:standardized];
+    state.path = standardized;
+    state.archivePath = standardized;
+    state.innerDirectory = @"";
+    state.selectedName = nil;
+    self.currentPath = standardized;
+    self.archivePath = standardized;
+    self.innerDirectory = @"";
+    self.archiveIndex = sameArchive ? state.archiveIndex : NULL;
+    self.pendingRevealName = nil;
+    [self loadArchiveDirectory:@"" reloadIndex:(!sameArchive || state.archiveIndex == NULL)];
+}
 
 - (void)openSelectedItem
 {
@@ -1083,9 +1562,25 @@ static NSString *FunclerFormatDate(int64_t seconds)
         return;
     }
     NSString *name = [self nameForEntry:entry];
+    if (self.isBrowsingArchive) {
+        if (entry->type == FUNCLER_ENTRY_DIR) {
+            NSString *inner = self.innerDirectory.length > 0
+                ? [self.innerDirectory stringByAppendingFormat:@"/%@", name] : name;
+            self.pendingRevealName = nil;
+            [self loadArchiveDirectory:inner reloadIndex:NO];
+            self.tabs[self.activeTabIndex].selectedName = nil;
+        } else {
+            [self extractSelectedArchiveMemberForPreview:NO];
+        }
+        return;
+    }
     NSString *fullPath = [self.currentPath stringByAppendingPathComponent:name];
     if (entry->type == FUNCLER_ENTRY_DIR) {
         [self navigateToPath:fullPath];
+        return;
+    }
+    if (funcler_archive_is_supported(fullPath.fileSystemRepresentation)) {
+        [self enterArchiveAtPath:fullPath];
         return;
     }
     if (entry->type == FUNCLER_ENTRY_SYMLINK) {
@@ -1305,6 +1800,10 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
 - (void)calculateSelectedFolderSizes
 {
+    if (self.isBrowsingArchive) {
+        [self archiveReadOnly];
+        return;
+    }
     NSIndexSet *rows = [self rowsForAction];
     NSMutableArray<NSString *> *names = [NSMutableArray array];
     NSMutableDictionary *mtimes = [NSMutableDictionary dictionary];
@@ -1327,6 +1826,10 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
 - (void)calculateAllFolderSizes
 {
+    if (self.isBrowsingArchive) {
+        [self archiveReadOnly];
+        return;
+    }
     NSMutableArray<NSString *> *names = [NSMutableArray array];
     NSMutableDictionary *mtimes = [NSMutableDictionary dictionary];
     for (size_t index = 0; index < _dirList.count; index++) {
@@ -1346,7 +1849,8 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
 - (void)openInTerminal
 {
-    NSString *directory = self.currentPath;
+    NSString *directory = self.isBrowsingArchive
+        ? self.archivePath.stringByDeletingLastPathComponent : self.currentPath;
     if (directory.length == 0) {
         return;
     }
@@ -1414,6 +1918,90 @@ static NSString *FunclerFormatDate(int64_t seconds)
     return names;
 }
 
+- (NSArray<NSString *> *)selectedArchiveMembers
+{
+    if (!self.isBrowsingArchive) {
+        return @[];
+    }
+    NSIndexSet *rows = [self rowsForAction];
+    NSMutableArray<NSString *> *members = [NSMutableArray arrayWithCapacity:rows.count];
+    NSUInteger row = rows.firstIndex;
+    while (row != NSNotFound) {
+        const FunclerEntry *entry = [self entryForRow:(NSInteger)row];
+        NSString *name = [self nameForEntry:entry];
+        if (name.length > 0) {
+            NSString *member = self.innerDirectory.length > 0
+                ? [self.innerDirectory stringByAppendingFormat:@"/%@", name] : name;
+            [members addObject:member];
+        }
+        row = [rows indexGreaterThanIndex:row];
+    }
+    return members;
+}
+
+- (void)extractSelectedArchiveMemberForPreview:(BOOL)preview
+{
+    NSInteger row = [self currentRowIndex];
+    const FunclerEntry *entry = [self entryForRow:row];
+    if (!self.isBrowsingArchive || entry == NULL || entry->type == FUNCLER_ENTRY_DIR) {
+        return;
+    }
+    NSString *name = [self nameForEntry:entry];
+    NSString *member = self.innerDirectory.length > 0
+        ? [self.innerDirectory stringByAppendingFormat:@"/%@", name] : name;
+    NSString *archive = [self.archivePath copy];
+    NSString *cacheRoot = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"funcler-archive-%d", getpid()]];
+    NSString *archiveCache = [cacheRoot stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"%016llx", (unsigned long long)archive.hash]];
+    NSString *cacheDirectory = [archiveCache stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+    __weak PaneViewController *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSFileManager *manager = [NSFileManager defaultManager];
+        NSError *directoryError = nil;
+        [manager createDirectoryAtPath:cacheDirectory withIntermediateDirectories:YES
+                            attributes:nil error:&directoryError];
+        char extracted[PATH_MAX * 2];
+        int rc = directoryError == nil
+            ? funcler_archive_extract_member(archive.fileSystemRepresentation,
+                                             member.fileSystemRepresentation,
+                                             cacheDirectory.fileSystemRepresentation,
+                                             NULL, extracted, sizeof(extracted))
+            : -EIO;
+        NSString *extractedPath = rc == 0 ? [NSString stringWithUTF8String:extracted] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            PaneViewController *strong = weakSelf;
+            if (strong == nil) {
+                return;
+            }
+            if (rc != 0 || extractedPath.length == 0) {
+                strong.transientStatus = @"Unable to extract archive member";
+                [strong updateStatus];
+                return;
+            }
+            [strong finishExtractedArchiveURL:[NSURL fileURLWithPath:extractedPath] preview:preview];
+        });
+    });
+}
+
+- (void)finishExtractedArchiveURL:(NSURL *)url preview:(BOOL)preview
+{
+    if (preview && [self.delegate respondsToSelector:@selector(pane:didRequestArchivePreviewURL:)]) {
+        [self.delegate pane:self didRequestArchivePreviewURL:url];
+    } else if (!preview) {
+        [[NSWorkspace sharedWorkspace] openURL:url];
+    }
+}
+
+- (void)quickLookSelectedItem
+{
+    if (self.isBrowsingArchive) {
+        [self extractSelectedArchiveMemberForPreview:YES];
+    } else if ([self.delegate respondsToSelector:@selector(paneDidRequestQuickLook:)]) {
+        [self.delegate paneDidRequestQuickLook:self];
+    }
+}
+
 - (void)requestSearch
 {
     if ([self.delegate respondsToSelector:@selector(paneDidRequestSearch:)]) {
@@ -1423,6 +2011,10 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
 - (void)requestBatchRename
 {
+    if (self.isBrowsingArchive) {
+        [self archiveReadOnly];
+        return;
+    }
     if ([self.delegate respondsToSelector:@selector(paneDidRequestBatchRename:)]) {
         [self.delegate paneDidRequestBatchRename:self];
     }
@@ -1810,8 +2402,23 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
 #pragma mark - File operations
 
+- (void)archiveReadOnly
+{
+    self.transientStatus = @"Archive is read-only";
+    [self updateStatus];
+}
+
+- (void)showArchiveReadOnlyStatus
+{
+    [self archiveReadOnly];
+}
+
 - (void)createFolder
 {
+    if (self.isBrowsingArchive) {
+        [self archiveReadOnly];
+        return;
+    }
     if (self.currentPath.length == 0) {
         return;
     }
@@ -1833,6 +2440,10 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
 - (void)renameCurrentItem
 {
+    if (self.isBrowsingArchive) {
+        [self archiveReadOnly];
+        return;
+    }
     NSInteger row = [self currentRowIndex];
     const FunclerEntry *entry = [self entryForRow:row];
     if (entry == NULL) {
@@ -1868,6 +2479,10 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
 - (void)trashSelectedItems
 {
+    if (self.isBrowsingArchive) {
+        [self archiveReadOnly];
+        return;
+    }
     NSArray<NSString *> *paths = [self actionPaths];
     if (paths.count == 0) {
         return;
@@ -1877,6 +2492,10 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
 - (void)deleteSelectedItemsPermanently
 {
+    if (self.isBrowsingArchive) {
+        [self archiveReadOnly];
+        return;
+    }
     NSArray<NSString *> *paths = [self actionPaths];
     if (paths.count == 0) {
         return;
@@ -1911,6 +2530,10 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
 - (void)cutSelectedToClipboard
 {
+    if (self.isBrowsingArchive) {
+        [self archiveReadOnly];
+        return;
+    }
     NSArray<NSString *> *paths = [self actionPaths];
     if (paths.count == 0) {
         return;
@@ -1920,6 +2543,10 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
 - (void)pasteFromClipboard
 {
+    if (self.isBrowsingArchive) {
+        [self archiveReadOnly];
+        return;
+    }
     if (self.currentPath.length == 0) {
         return;
     }
@@ -1929,6 +2556,19 @@ static NSString *FunclerFormatDate(int64_t seconds)
 - (void)copySelectedToOtherPane
 {
     PaneViewController *other = self.otherPane;
+    if (other.isBrowsingArchive) {
+        [other archiveReadOnly];
+        return;
+    }
+    if (self.isBrowsingArchive) {
+        NSArray<NSString *> *members = [self selectedArchiveMembers];
+        if (other != nil && other.currentPath.length > 0 && members.count > 0) {
+            [[FileOpsController sharedController] extractArchiveMembers:members
+                                                             fromArchive:self.archivePath
+                                                             toDirectory:other.currentPath];
+        }
+        return;
+    }
     if (other == nil || other.currentPath.length == 0) {
         return;
     }
@@ -1941,7 +2581,15 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
 - (void)moveSelectedToOtherPane
 {
+    if (self.isBrowsingArchive) {
+        [self archiveReadOnly];
+        return;
+    }
     PaneViewController *other = self.otherPane;
+    if (other != nil && other.isBrowsingArchive) {
+        [other archiveReadOnly];
+        return;
+    }
     if (other == nil || other.currentPath.length == 0) {
         return;
     }
@@ -2053,6 +2701,26 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
     if (command && !control) {
         [self resetPendingPrefix];
+        if (lower == 'w' && !shift) {
+            if (self.tabCount > 1) {
+                [self closeCurrentTab];
+            } else if ([self.delegate respondsToSelector:@selector(paneDidRequestCloseWindow:)]) {
+                [self.delegate paneDidRequestCloseWindow:self];
+            }
+            return YES;
+        }
+        if (lower == 't' && !shift) {
+            [self newTab];
+            return YES;
+        }
+        if (shift && (keyCode == 33 || keyCode == 30)) {
+            if (keyCode == 33) {
+                [self selectPreviousTab];
+            } else {
+                [self selectNextTab];
+            }
+            return YES;
+        }
         if (keyCode == 126) {
             [self navigateToParent];
             return YES;
@@ -2173,6 +2841,16 @@ static NSString *FunclerFormatDate(int64_t seconds)
                 [self openInTerminal];
                 return YES;
             }
+            if (!shift && lower == 'n') {
+                [self resetPendingPrefix];
+                [self newTab];
+                return YES;
+            }
+            if (!shift && lower == 'x') {
+                [self resetPendingPrefix];
+                [self closeCurrentTab];
+                return YES;
+            }
         }
         if (!shift && lower == 'g' && [pending isEqualToString:@"g"]) {
             [self resetPendingPrefix];
@@ -2225,9 +2903,7 @@ static NSString *FunclerFormatDate(int64_t seconds)
         return YES;
     }
     if (keyCode == 49 || raw == ' ') {
-        if ([self.delegate respondsToSelector:@selector(paneDidRequestQuickLook:)]) {
-            [self.delegate paneDidRequestQuickLook:self];
-        }
+        [self quickLookSelectedItem];
         return YES;
     }
     if (keyCode == 36 || keyCode == 76 || raw == '\r' || raw == 3) {
@@ -2252,6 +2928,14 @@ static NSString *FunclerFormatDate(int64_t seconds)
     }
     if (keyCode == 124) {
         [self openSelectedItem];
+        return YES;
+    }
+    if (!command && !control && raw == ']') {
+        [self selectNextTab];
+        return YES;
+    }
+    if (!command && !control && raw == '[') {
+        [self selectPreviousTab];
         return YES;
     }
 
@@ -2396,6 +3080,9 @@ static NSString *FunclerFormatDate(int64_t seconds)
 
 - (NSURL *)selectedURL
 {
+    if (self.isBrowsingArchive) {
+        return nil;
+    }
     NSInteger row = [self currentRowIndex];
     const FunclerEntry *entry = [self entryForRow:row];
     if (entry == NULL) {

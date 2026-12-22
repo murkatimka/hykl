@@ -16,18 +16,21 @@
   GCD-очередь `FileOpsController` с плавающей панелью прогресса, диалогами
   конфликтов/ошибок и внутренним cut-clipboard, а также Vim-навигация и операции в
   `PaneViewController` без конфликтов с `bspm`/`skhd` (никаких Option-шорткатов).
-- **Этап 4A реализован (изменения в рабочем дереве, не закоммичены)**: power-модули
-  (`power.h`/`power.c`) — рекурсивный подсчёт размеров каталогов, сравнение панелей,
-  пакетное переименование (find/replace, POSIX ERE, шаблоны) и рекурсивный поиск;
-  UI-контроллеры `SearchController` (Spotlight `MDQuery` + recursive walk) и
-  `BatchRenameController`, кэш размеров папок, overlay сравнения панелей и открытие
-  текущего каталога в терминале без shell.
+- **Этап 4A завершён**, коммит `f46e4ad Stage 4A: search, dir size, panel compare,
+  batch rename, terminal`.
+- **Этап 4B реализован (изменения в рабочем дереве, не закоммичены)**: read-only VFS
+  архивов на `/usr/bin/bsdtar`, просмотр/извлечение ZIP и tar-форматов, вкладки
+  отдельно в каждой панели, URL-обработчик папок и Quick Look извлечённых элементов.
 
 ## Ограничения
 
 - Ядро (`src/core/`) — только C17 и публичные POSIX/Darwin API: `<sys/attr.h>`,
   `<sys/vnode.h>`, `<sys/event.h>`, `<dirent.h>`, `<sys/stat.h>`, `<regex.h>`,
-  `<fcntl.h>`, `<unistd.h>`, `<sys/clonefile.h>` и стандартные заголовки.
+  `<fcntl.h>`, `<unistd.h>`, `<spawn.h>`, `<sys/wait.h>`, `<sys/clonefile.h>` и
+  стандартные заголовки.
+- Запуск `bsdtar` в `archive.c` — исключительно `/usr/bin/bsdtar` через
+  `posix_spawn` + pipe, argv передаются напрямую; `system()`, `popen()` и shell не
+  используются. В сборку не добавляется `libarchive.tbd`.
 - UI (`src/ui/`) — Objective-C с ARC, только AppKit, Foundation, Quartz
   (QuickLookUI для `QLPreviewPanel`) и CoreServices (`MDQuery`/`MDItem` для поиска).
 - Минимальная версия ОС — macOS 12.0, Universal Binary `arm64` + `x86_64`, склейка `lipo`.
@@ -60,12 +63,14 @@
     │   ├── ops.c           # C17: mkdir/rename/copy/move/delete, pause/cancel, прогресс
     │   ├── power.h         # API Stage 4A: dir_size, compare, batch rename, search walk
     │   ├── power.c         # C17: рекурсивные обходы, diff, план/применение rename, поиск
-    │   └── bench_main.c    # CLI: selftest (VFS + watcher + ops + power) и bench <path>
+    │   ├── archive.h       # API Stage 4B: индекс, VFS-list, безопасное извлечение
+    │   ├── archive.c       # C17: парсер bsdtar -tvf + posix_spawn/pipe
+    │   └── bench_main.c    # CLI selftest (VFS + watcher + ops + power + archive) и bench
     └── ui/
         ├── PaneViewController.h  # протокол делегата и интерфейс панели
-        ├── PaneViewController.m  # панель: таблица, фильтр, сортировка, загрузка, вотчер, Vim/операции, размеры/сравнение/терминал
-        ├── FileOpsController.h   # очередь операций, прогресс, конфликты, clipboard
-        ├── FileOpsController.m   # GCD serial queue, NSPanel прогресса, NSAlert, cutPaths
+        ├── PaneViewController.m  # таблица, фильтр, Vim/операции, архивный VFS, вкладки, размеры/сравнение/терминал
+        ├── FileOpsController.h   # очередь операций, прогресс, конфликты, clipboard, extract
+        ├── FileOpsController.m   # GCD serial queue, NSPanel прогресса, NSAlert, cutPaths, archive extraction
         ├── SearchController.h    # делегат и API панели поиска
         ├── SearchController.m    # NSPanel: MDQuery + GCD recursive walk, результаты, reveal/Quick Look
         ├── BatchRenameController.h # делегат и API панели batch rename
@@ -142,7 +147,9 @@ make clean  # удалить build/
   (цель симлинка вне дерева сохраняется); power-модули: `dir_size` без перехода по
   симлинкам и с отменой, все статусы `dir_compare`, режимы batch rename (find/replace,
   regex с `\1`, шаблоны, регистр, invalid/collision, swap и case-only rename), а также
-  recursive search (скрытые, регистр, отмена, symlink loop); удаляет за собой `/tmp`
+  recursive search (скрытые, регистр, отмена, symlink loop); архивный selftest создаёт `.tar.gz` и `.zip` через `posix_spawn`, проверяет индекс,
+   нормализацию имён с пробелами, синтез отсутствующих каталогов, сортировку/фильтр,
+   отмену, безопасность извлечения и содержимое файла; очищает временное дерево
   и возвращает 0.
 - `bench <path>` — печатает количество записей, время чтения и сортировки по имени
   (`dirs_first`) в мс, объём arena в КБ и первые 5 записей.
@@ -153,11 +160,13 @@ make clean  # удалить build/
   `NSSplitView` (side-by-side) с двумя `PaneViewController`, старт в
   `NSHomeDirectory()`. Активная панель отслеживается по фокусу таблицы/полей:
   подсвечивается рамкой `controlAccentColor`, фоном поля пути и цветом статуса.
-- Меню: `Funcler` (Quit `Cmd+Q`), `File` (Close Window `Cmd+W`, New Folder
-  `Cmd+Shift+N`, Rename, Trash, Delete Permanently, Copy/Move to Other Pane), `Edit`
+- Меню: `Funcler` (Quit `Cmd+Q`), `File` (New Tab `Cmd+T`, Close Tab/Window
+  `Cmd+W`, New Folder `Cmd+Shift+N`, Rename, Trash, Delete Permanently,
+  Copy/Move to Other Pane), `Edit`
   (Undo/Redo/Cut/Copy/Paste/Select All), `View` (Toggle Hidden Files
   `Cmd+Shift+.`, Reload `Cmd+R`, Focus Path Field `Cmd+L`, Focus Filter Field
-  `Cmd+F`, Quick Look, Compare Panes `Cmd+Shift+D`), `Go` (Enclosing Folder `Cmd+↑`),
+  `Cmd+F`, Quick Look, Compare Panes `Cmd+Shift+D`, Next/Previous Tab
+  `Cmd+Shift+]`/`Cmd+Shift+[`), `Go` (Enclosing Folder `Cmd+↑`),
   `Tools` (Search `Cmd+Shift+F`, Batch Rename `Cmd+Shift+B`, Calculate Selected Folder
   Size, Calculate All Folder Sizes, Open in Terminal `Cmd+Return`). Ни одно меню и
   шорткат не использует Option-модификатор.
@@ -353,6 +362,66 @@ make clean  # удалить build/
     delegate-протоколы (reveal, Quick Look, возврат фокуса) и создаёт новые пункты
     меню Tools/View.
 
+## Архивный VFS (`src/core/archive.h`, `src/core/archive.c`) — этап 4B
+
+- `funcler_archive_is_supported(path)` сравнивает ASCII-регистр расширений
+  `.zip`, `.tar`, `.tgz`, `.tar.gz`, `.tbz2`, `.tar.bz2`, `.txz`, `.tar.xz`.
+- `funcler_archive_index_read(archive, ctrl, &index)` запускает строго
+  `/usr/bin/bsdtar -tvf <absolute-archive>` через `posix_spawn` и pipe для stdout;
+  оболочка не вызывается, все аргументы передаются отдельно. Парсер verbose
+  `ls -l`-формата отделяет 8 полей метаданных от оставшегося имени, сохраняет
+  пробелы и обрабатывает последний разделитель ` -> ` у symlink. Типы — FILE/DIR/
+  SYMLINK, размер берётся из listing, mtime извлекается best-effort из даты.
+  Нормализуются ведущие `./` и завершающий `/`; абсолютные пути и любой сегмент
+  `..` отбрасываются. При отмене `FunclerOpControl` дочерний процесс получает
+  `SIGTERM`, индекс освобождается, возвращается `-ECANCELED`.
+- `FunclerArchiveIndex` хранит записи и NUL-terminated пути в двух растущих буферах;
+  `funcler_archive_entry_path` возвращает путь, `funcler_archive_index_free`
+  освобождает индекс.
+- `funcler_archive_list_dir(index, inner, &list)` выдаёт только непосредственных
+  детей каталога архива в стандартном `FunclerDirList`; промежуточные каталоги
+  синтезируются, повторные basename не дублируются. Результат совместим с
+  `funcler_dir_sort` и `funcler_dir_filter`.
+- `funcler_archive_extract_member(archive, member, dst, ctrl, out, cap)` запускает
+  `/usr/bin/bsdtar -xf <archive> -C <dst> -- <member>` через posix_spawn + pipe.
+  Отклоняются абсолютные пути и сегменты `..`; перед запуском проверяются уже
+  существующие промежуточные компоненты назначения (symlink/non-directory — отказ)
+  и запрет перезаписи существующего конечного пути. Ошибки bsdtar возвращаются как
+  `-EIO`, отмена — `-ECANCELED`.
+
+## Архивы и вкладки в UI — этап 4B
+
+- В `PaneViewController` на `l`/`Enter`/двойной клик поддерживаемый архив открывается
+  как виртуальная директория. `FunclerArchiveIndex` загружается асинхронно в GCD,
+  устаревшие ответы отбрасываются `loadGeneration`; watcher направлен на сам файл
+  архива. Поле пути показывает `<archive>::/<inner_dir>`. Внутри архива `l`/`Enter`
+  входит в папку; `h`/`Backspace`/`Cmd+↑` поднимается выше, из корня возвращает в
+  родительский filesystem-каталог и выделяет исходный архив.
+- Quick Look (`Space`) асинхронно извлекает выбранный файл в
+  `NSTemporaryDirectory()/funcler-archive-<pid>/<archive-hash>/<uuid>/...` и передаёт
+  URL в Quick Look; `Enter` по файлу извлекает и открывает его через `NSWorkspace`.
+  Временное дерево чистится при `applicationWillTerminate:`.
+- `Y`/`F5` в архиве отправляет выбранные member paths в последовательную очередь
+  `FileOpsController`; извлечение идёт в каталог противоположной панели, проверяются
+  конфликты, а по завершении уведомление обновляет целевой каталог. Архивы остаются
+  read-only: `dd`, `p`, `a`, `cw`, `D`, `X`, `gb`, `M`/`F6`, переименование и прочие
+  mutating-команды показывают `Archive is read-only`; `Y`/`F5` — единственный путь
+  копирования наружу.
+- У каждой панели отдельный массив tab-state: путь/фильтр/hidden/sort/направление,
+  archive path и inner directory, имя выделения и индекс архива. Полоса над полем пути
+  скрыта при одной вкладке, при нескольких показывает имя каталога/архива; клик
+  переключает состояние. `gn`/`Cmd+T` создаёт вкладку-клон текущего состояния;
+  `gx` закрывает вкладку (единственная — no-op); `Cmd+W` закрывает вкладку, а если
+  она одна — окно; `]`/`Cmd+Shift+]` и `[`/`Cmd+Shift+[` переключают вкладки.
+- `application:openURLs:` принимает только file URL; папка открывается в активной
+  панели, файл — через родительский каталог с выделением файла, окно поднимается на
+  передний план. До создания окна URL накапливаются и обрабатываются после запуска.
+  `Info.plist` объявляет `public.folder` как Viewer с `LSHandlerRank=Alternate`;
+  приложение само не меняет системный `NSFileViewer`.
+- Ручная настройка (не выполняется приложением):
+  `defaults write -g NSFileViewer -string com.funcler.app`.
+  Откат: `defaults delete -g NSFileViewer`.
+
 ## UI (`src/ui/PaneViewController.m`, `src/ui/main.m`) — этап 3
 
 - Таблица поддерживает multi-selection; отмеченные/текущие строки задают набор
@@ -373,8 +442,8 @@ make clean  # удалить build/
 | Клавиша | Действие |
 | --- | --- |
 | `j` / `↓`, `k` / `↑` | курсор вниз / вверх |
-| `h` / `←` / `Backspace`, `Cmd+↑` | на уровень вверх |
-| `l` / `→` / `Enter` | войти в каталог / открыть файл |
+| `h` / `←` / `Backspace`, `Cmd+↑` | на уровень вверх; в архиве — выйти из архива или подняться внутри него |
+| `l` / `→` / `Enter` | войти в каталог/архив; файл архива извлекается во временный кэш |
 | `gg` | в начало списка |
 | `G` | в конец списка |
 | `Ctrl+d` / `Ctrl+u` | полстраницы вниз / вверх |
@@ -393,11 +462,16 @@ make clean  # удалить build/
 | `gb` / `Cmd+Shift+B` | открыть Batch Rename для выбранных элементов |
 | `gc` / `Cmd+Shift+D` | включить/выключить сравнение левой и правой панелей |
 | `gt` / `Cmd+Return` | открыть текущий каталог в терминале |
+| `gn` / `Cmd+T` | создать вкладку-клон текущего состояния |
+| `gx` | закрыть текущую вкладку (если она единственная — no-op) |
+| `]` / `Cmd+Shift+]` | следующая вкладка |
+| `[` / `Cmd+Shift+[` | предыдущая вкладка |
+| `Cmd+W` | закрыть вкладку; если она единственная — закрыть окно |
 | `yy` / `Cmd+C` | скопировать выбранные пути в clipboard |
 | `dd` / `Cmd+X` | вырезать выбранные пути в clipboard |
 | `p` / `Cmd+V` | вставить в текущий каталог (Move после cut, иначе Copy) |
-| `Y` / `F5` | копировать выбранное в противоположную панель |
-| `M` / `F6` | переместить выбранное в противоположную панель |
+| `Y` / `F5` | копировать выбранное в противоположную панель; в архиве — извлечь |
+| `M` / `F6` | переместить выбранное в противоположную панель; в архиве запрещено |
 | `a` / `F7` / `Cmd+Shift+N` | диалог создания новой папки |
 | `cw` / `R` / `F2` | диалог переименования (имя без расширения выделено) |
 | `D` / `F8` / `Cmd+Backspace` | переместить выбранное в Trash |
@@ -405,7 +479,7 @@ make clean  # удалить build/
 
 ## Сборка
 
-- `build/Funcler.app`: `vfs.c`, `watcher.c`, `ops.c`, `power.c` (C17),
+- `build/Funcler.app`: `vfs.c`, `watcher.c`, `ops.c`, `power.c`, `archive.c` (C17),
   `PaneViewController.m`, `FileOpsController.m`, `SearchController.m`,
   `BatchRenameController.m`, `main.m` (ObjC/ARC) компилируются раздельно под `arm64`
   и `x86_64` с
@@ -414,7 +488,7 @@ make clean  # удалить build/
   -framework CoreServices`, склеиваются `lipo -create` в
   `Contents/MacOS/Funcler`, `Info.plist` копируется в `Contents/Info.plist`, в конце
   `codesign --force --deep --sign - build/Funcler.app`.
-- `build/funcler-test`: `bench_main.c`, `vfs.c`, `watcher.c`, `ops.c`, `power.c`
+- `build/funcler-test`: `bench_main.c`, `vfs.c`, `watcher.c`, `ops.c`, `power.c`, `archive.c`
   собираются в один нативный бинарник без `-arch`.
 
 ## Ограничения текущей реализации
@@ -434,8 +508,12 @@ make clean  # удалить build/
   отличаться от округлённого Finder размера.
 - `gs`/`gS` считают размеры в фоне без прогресса по элементам и отменяются только
   при новом расчёте, смене каталога или завершении/перезагрузке панели.
+- Архивный индекс строится полной командой `bsdtar -tvf`; для больших архивов
+  начальное открытие пропорционально размеру списка, доступ к неиндексированным
+  архивным форматам и поиск по содержимому не реализованы. `mtime` зависит от
+  доступности даты в verbose listing и является best-effort.
 
 ## Следующие этапы
 
-Вкладки и закладки, расширенные метаданные, история/отмена операций и дальнейшая
-оптимизация UI.
+Закладки и восстановление сессии, расширенные метаданные, история/отмена операций,
+сравнение/поиск по содержимому архивов и дальнейшая оптимизация UI.

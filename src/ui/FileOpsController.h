@@ -18,6 +18,9 @@ extern NSNotificationName const FunclerClipboardStateDidChangeNotification;
       toDirectory:(NSString *)destinationDirectory;
 - (void)movePaths:(NSArray<NSString *> *)sourcePaths
       toDirectory:(NSString *)destinationDirectory;
+- (void)extractArchiveMembers:(NSArray<NSString *> *)members
+                  fromArchive:(NSString *)archivePath
+                  toDirectory:(NSString *)destinationDirectory;
 - (void)trashPaths:(NSArray<NSString *> *)paths;
 - (void)deletePathsPermanently:(NSArray<NSString *> *)paths;
 

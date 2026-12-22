@@ -5,7 +5,9 @@
 #import <pthread.h>
 #import <stdio.h>
 #import <string.h>
+#import <sys/stat.h>
 
+#import "archive.h"
 #import "ops.h"
 
 NSNotificationName const FunclerFileOperationsDidFinishNotification = @"FunclerFileOperationsDidFinishNotification";
@@ -228,6 +230,71 @@ static FunclerConflictAction FileOpConflictCallback(const char *src, const char 
 }
 
 #pragma mark - Public operations
+
+- (void)extractArchiveMembers:(NSArray<NSString *> *)members
+                  fromArchive:(NSString *)archivePath
+                  toDirectory:(NSString *)destinationDirectory
+{
+    NSString *archive = NormalizedPath(archivePath);
+    NSString *destination = NormalizedPath(destinationDirectory);
+    if (archive.length == 0 || destination.length == 0 || members.count == 0) {
+        return;
+    }
+    NSArray<NSString *> *memberCopy = [members copy];
+    __weak FileOpsController *weakSelf = self;
+    [self enqueueOperationWithTitle:@"Extract from Archive"
+                          firstPath:archive
+                  clearCutOnSuccess:NO
+                               body:^int(FunclerOpControl *control,
+                                         FileOpCallbackContext *callbackContext,
+                                         NSMutableSet<NSString *> *affectedDirectories,
+                                         FileOpOutcome *outcome) {
+        (void)callbackContext;
+        FileOpsController *strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            return -ECANCELED;
+        }
+        AddAffectedDirectory(affectedDirectories, destination);
+        uint64_t total = (uint64_t)memberCopy.count;
+        uint64_t done = 0;
+        for (NSString *member in memberCopy) {
+            if (WaitWhilePausedOrCancelled(control)) {
+                outcome.errorPath = member;
+                return -ECANCELED;
+            }
+            NSString *target = [destination stringByAppendingPathComponent:member];
+            struct stat st;
+            if (lstat(target.fileSystemRepresentation, &st) == 0) {
+                outcome.errorPath = target;
+                outcome.errorMessage = [NSString stringWithFormat:@"The destination already exists:\\n%@", target];
+                return -EEXIST;
+            }
+            if (errno != ENOENT) {
+                outcome.errorPath = target;
+                return -errno;
+            }
+            int rc = funcler_archive_extract_member(archive.fileSystemRepresentation,
+                                                     member.fileSystemRepresentation,
+                                                     destination.fileSystemRepresentation,
+                                                     control, NULL, 0);
+            if (rc != 0) {
+                outcome.errorPath = member;
+                return rc;
+            }
+            done++;
+            NSString *currentMember = member;
+            uint64_t completed = done;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [strongSelf updateProgressWithPath:currentMember
+                                          itemsDone:completed
+                                         itemsTotal:total
+                                          bytesDone:0
+                                         bytesTotal:0];
+            });
+        }
+        return 0;
+    }];
+}
 
 - (void)copyPaths:(NSArray<NSString *> *)sourcePaths toDirectory:(NSString *)destinationDirectory
 {

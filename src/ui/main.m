@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <Quartz/Quartz.h>
+#import <unistd.h>
 
 #import "BatchRenameController.h"
 #import "PaneViewController.h"
@@ -19,6 +20,8 @@
 @property (nonatomic, strong, nullable) id eventMonitor;
 @property (nonatomic, strong, nullable) SearchController *searchController;
 @property (nonatomic, strong, nullable) BatchRenameController *batchRenameController;
+@property (nonatomic, copy) NSArray<NSURL *> *pendingOpenURLs;
+@property (nonatomic, copy) NSString *archiveCacheRoot;
 @end
 
 @interface AppDelegate ()
@@ -40,6 +43,11 @@
 - (void)showSearchPanel;
 - (void)showBatchRenamePanel;
 - (void)toggleQuickLook;
+- (void)processOpenURLs:(NSArray<NSURL *> *)urls;
+- (void)newTabAction:(id)sender;
+- (void)closeTabOrWindowAction:(id)sender;
+- (void)nextTabAction:(id)sender;
+- (void)previousTabAction:(id)sender;
 - (NSEvent *)handleMonitoredKeyDown:(NSEvent *)event;
 @end
 
@@ -50,6 +58,13 @@
     (void)notification;
 
     [self buildMainMenu];
+    if (self.pendingOpenURLs == nil) {
+        self.pendingOpenURLs = @[];
+    }
+    self.archiveCacheRoot = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"funcler-archive-%d", getpid()]];
+    [[NSFileManager defaultManager] createDirectoryAtPath:self.archiveCacheRoot
+                              withIntermediateDirectories:YES attributes:nil error:nil];
 
     NSRect contentRect = NSMakeRect(0.0, 0.0, 1200.0, 750.0);
     NSWindowStyleMask styleMask = NSWindowStyleMaskTitled
@@ -107,6 +122,11 @@
         }
         return [strongSelf handleMonitoredKeyDown:event];
     }];
+    if (self.pendingOpenURLs.count > 0) {
+        NSArray<NSURL *> *pending = self.pendingOpenURLs;
+        self.pendingOpenURLs = @[];
+        [self processOpenURLs:pending];
+    }
 }
 
 - (void)applicationWillTerminate:(NSNotification *)notification
@@ -115,6 +135,45 @@
     if (self.eventMonitor != nil) {
         [NSEvent removeMonitor:self.eventMonitor];
         self.eventMonitor = nil;
+    }
+    if (self.archiveCacheRoot.length > 0) {
+        [[NSFileManager defaultManager] removeItemAtPath:self.archiveCacheRoot error:nil];
+    }
+}
+
+- (void)application:(NSApplication *)application openURLs:(NSArray<NSURL *> *)urls
+{
+    (void)application;
+    if (self.window == nil) {
+        NSMutableArray<NSURL *> *pending = [self.pendingOpenURLs mutableCopy] ?: [NSMutableArray array];
+        [pending addObjectsFromArray:urls];
+        self.pendingOpenURLs = [pending copy];
+        return;
+    }
+    [self processOpenURLs:urls];
+}
+
+- (void)processOpenURLs:(NSArray<NSURL *> *)urls
+{
+    for (NSURL *url in urls) {
+        if (![url isKindOfClass:[NSURL class]] || !url.isFileURL) {
+            continue;
+        }
+        NSString *path = [[url.path stringByExpandingTildeInPath] stringByStandardizingPath];
+        if (path.length == 0) {
+            continue;
+        }
+        BOOL isDirectory = NO;
+        if ([[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDirectory]
+            && isDirectory) {
+            [self.activePane navigateToPath:path];
+        } else {
+            [self.activePane revealPath:path];
+        }
+        [self.window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+        [self.activePane focusTable];
+        return;
     }
 }
 
@@ -188,6 +247,22 @@
 {
     (void)pane;
     [self showBatchRenamePanel];
+}
+
+- (void)paneDidRequestCloseWindow:(PaneViewController *)pane
+{
+    (void)pane;
+    [self.window performClose:nil];
+}
+
+- (void)pane:(PaneViewController *)pane didRequestArchivePreviewURL:(NSURL *)url
+{
+    (void)pane;
+    self.previewURL = url;
+    QLPreviewPanel *panel = [QLPreviewPanel sharedPreviewPanel];
+    [panel updateController];
+    [panel reloadData];
+    [panel makeKeyAndOrderFront:nil];
 }
 
 #pragma mark - Monitored keys
@@ -275,7 +350,34 @@
 
 - (void)closeWindowAction:(id)sender
 {
-    [self.window performClose:sender];
+    if (self.activePane.tabCount > 1) {
+        [self.activePane closeCurrentTab];
+    } else {
+        [self.window performClose:sender];
+    }
+}
+
+- (void)newTabAction:(id)sender
+{
+    (void)sender;
+    [self.activePane newTab];
+}
+
+- (void)closeTabOrWindowAction:(id)sender
+{
+    [self closeWindowAction:sender];
+}
+
+- (void)nextTabAction:(id)sender
+{
+    (void)sender;
+    [self.activePane selectNextTab];
+}
+
+- (void)previousTabAction:(id)sender
+{
+    (void)sender;
+    [self.activePane selectPreviousTab];
 }
 
 - (void)toggleHiddenFilesAction:(id)sender
@@ -367,6 +469,10 @@
 - (void)showBatchRenamePanel
 {
     PaneViewController *pane = self.activePane;
+    if (pane.isBrowsingArchive) {
+        [pane showArchiveReadOnlyStatus];
+        return;
+    }
     if (pane == nil || pane.currentPath.length == 0) {
         return;
     }
@@ -474,8 +580,14 @@
                                                    keyEquivalent:@""];
     [mainMenu addItem:fileMenuItem];
     NSMenu *fileMenu = [[NSMenu alloc] initWithTitle:@"File"];
-    NSMenuItem *closeItem = [[NSMenuItem alloc] initWithTitle:@"Close Window"
-                                                       action:@selector(closeWindowAction:)
+    NSMenuItem *newTabItem = [[NSMenuItem alloc] initWithTitle:@"New Tab"
+                                                        action:@selector(newTabAction:)
+                                                 keyEquivalent:@"t"];
+    newTabItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+    newTabItem.target = self;
+    [fileMenu addItem:newTabItem];
+    NSMenuItem *closeItem = [[NSMenuItem alloc] initWithTitle:@"Close Tab / Window"
+                                                       action:@selector(closeTabOrWindowAction:)
                                                 keyEquivalent:@"w"];
     closeItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     closeItem.target = self;
@@ -597,6 +709,18 @@
     compareItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     compareItem.target = self;
     [viewMenu addItem:compareItem];
+    NSMenuItem *nextTabItem = [[NSMenuItem alloc] initWithTitle:@"Next Tab"
+                                                         action:@selector(nextTabAction:)
+                                                  keyEquivalent:@"]"];
+    nextTabItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    nextTabItem.target = self;
+    [viewMenu addItem:nextTabItem];
+    NSMenuItem *previousTabItem = [[NSMenuItem alloc] initWithTitle:@"Previous Tab"
+                                                             action:@selector(previousTabAction:)
+                                                      keyEquivalent:@"["];
+    previousTabItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    previousTabItem.target = self;
+    [viewMenu addItem:previousTabItem];
     viewMenuItem.submenu = viewMenu;
 
     NSMenuItem *goMenuItem = [[NSMenuItem alloc] initWithTitle:@"Go"

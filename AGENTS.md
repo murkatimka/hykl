@@ -5,18 +5,18 @@ Frameworks: AppKit, Foundation, Quartz, CoreServices. Watcher: `kqueue`.
 
 ## Commands
 - Fast compile/link (`arm64` only, skips `lipo`/sign): `make -j build/arm64/Hykl`
-- Fast core tests (skips benchmark): `make build/hykl-test && ./build/hykl-test selftest`
+- Fast core tests (skips benchmark): `make selftest`
 - Full universal signed app (`arm64` + `x86_64`): `make -j`
 - Benchmark (only when asked): `make test`
 - Never run `make clean` unless requested.
 
-## Boundaries & Makefile Sync
+## Boundaries
 - Never read, search, or edit inside `build/`.
 - Do not edit `resources/Info.plist` or `HANDOFF.md` unless requested.
 - No AppKit/Foundation in `src/core/`.
-- Adding a `.c`/`.m` file or `#include`: update both `arm64` and `x86_64` rules in `Makefile` (plus `build/hykl-test` for `src/core/`).
+- `Makefile` auto-discovers `src/core/*.c` and `src/ui/*.m` and tracks headers via `-MMD -MP`; never leave scratch `.c`/`.m` files in those folders.
 - `src/core/`: safe on `arm64` + `x86_64`; check `errno`/syscall returns, leaks, races, `-Werror`.
-- `src/ui/`: ARC, UI updates on main thread only; reuse `ThemeManager` and `PaneAppearance` (no hardcoded colors/metrics).
+- `src/ui/`: ARC, UI ... (эту строку оставь без изменений)
 
 ## Executor Mode
 - Follow the task spec strictly. Minimal diffs only; no full-file rewrites, no unrelated refactors, no unrequested API changes.

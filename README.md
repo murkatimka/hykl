@@ -1,55 +1,35 @@
-# Hykl
+# hykl
 
-Hykl is a native macOS file manager built around a small C17 core and an
-AppKit UI, with zero external dependencies. It ships as a Universal Binary for
-`arm64` and `x86_64` (macOS 12.0+) and uses a flat, zero-blur **Native Minimal**
-interface.
+Native dual-pane file manager for macOS written in C17 and AppKit.
 
-## Philosophy
+Built because Finder is slow to navigate from the keyboard, and terminal file managers break macOS ergonomics (Quick Look, native drag/drop, proper rendering). No Electron, no SwiftUI bloat, no external dependencies, no blur or animations.
 
-- **Native only** — C17 for filesystem, archive, watcher and file-operation
-  logic; Objective-C/ARC + AppKit for the UI. No third-party libraries.
-- **Universal** — one `arm64` + `x86_64` app bundle.
-- **Flat & fast** — no blur, gradients, shadows or timers; theme tokens are
-  shared by every surface and overlay.
-- **Keyboard-first** — layout-independent physical-key shortcuts on EN/RU/UA
-  layouts, customizable in Settings and previewed with `?`.
+## Numbers
 
-## Core Features
+Measured on `/usr/bin` (924 entries) via `./build/hykl-test bench /usr/bin`:
 
-- **Dual-pane file manager** — independent tabs, live directory watcher,
-  multi-selection, clipboard operations, pinned folders, inline filter and
-  incremental search.
-- **Archive VFS** — browse `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`,
-  `.tbz2`, `.tar.xz` and `.txz` archives read-only, preview members and extract
-  selected files safely (with traversal and size guards).
-- **Search** — Spotlight (`MDQuery`) and cancellable recursive filename walk.
-- **Batch rename** — find/replace, POSIX regex and template modes with live
-  validation and collision checks.
-- **Themes** — six built-in flat themes with live switching, `~/.config/hykl/theme`
-  synchronization and cross-instance `com.hykl.themeDidChange` distributed
-  notifications.
-- **Customizable shortcuts** — `KeybindingsManager` stores physical key codes,
-  modifiers and chord prefixes; `?` shows a grouped shortcuts overlay. Rebinding
-  persists in `NSUserDefaults`.
-- **URL scheme** — `hykl://open?path=...&pane=left|right`,
-  `hykl://reveal?path=...` and `hykl://theme?id=...`.
+    read:  2.16 ms
+    sort:  0.18 ms
+    arena: 7.72 KB used
 
-## Build, Test & Install
+Universal binary (`arm64` + `x86_64`), macOS 12.0+.
 
-Requirements: macOS 12+, Xcode Command Line Tools (`clang`, `iconutil`, `lipo`,
-`codesign`, `ditto`).
+## What it does
 
-```sh
-make -j          # build and ad-hoc sign universal build/Hykl.app
-make test        # core selftest + benchmark
-make install     # build, sign and copy to /Applications/Hykl.app
-make release     # build build/Hykl-1.0.0-universal.zip
-```
+- Dual-pane navigation with tabs, live filtering (`/`), and Quick Look (`Space`).
+- Layout-independent keyboard navigation (works identically on EN/RU/UA layouts), customizable in Settings (`Cmd+,`), live cheatsheet via `?`.
+- Read-only archive browsing (`.zip`, `.tar.*`) via `/usr/bin/bsdtar` with entry-count cap, plus direct extraction.
+- Spotlight (`MDQuery`) and recursive filesystem search (`f`).
+- Batch rename with live collision preview (`Cmd+Shift+B`).
+- Flat 1px UI with 6 themes, live typography/density/corner controls, and theme sync via `~/.config/hykl/theme` + `NSDistributedNotificationCenter`.
+- Automation via `hykl://open?path=...`, `hykl://reveal?path=...`, and `hykl://theme?id=...`.
 
-For a fast single-architecture development build:
+## Build & Install
 
-```sh
-make -j build/arm64/Hykl
-make selftest
-```
+Requires Xcode Command Line Tools.
+
+    make -j
+    make test
+    make install
+
+`make install` signs the universal bundle ad-hoc and installs it to `/Applications/Hykl.app`.

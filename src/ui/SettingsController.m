@@ -1,5 +1,6 @@
 #import "SettingsController.h"
 
+#import "KeybindingsManager.h"
 #import "ThemeManager.h"
 
 @interface HyklThemeOptionView : NSControl
@@ -210,6 +211,13 @@
 }
 @end
 
+@interface HyklKeycapButton : NSButton
+@property (nonatomic, copy) NSString *actionID;
+@end
+
+@implementation HyklKeycapButton
+@end
+
 @interface SettingsController () <NSTextFieldDelegate>
 @property (nonatomic, weak, nullable) NSView *hostView;
 @property (nonatomic, strong, nullable) HyklSettingsBackdropView *backdropView;
@@ -221,6 +229,10 @@
 @property (nonatomic, strong) NSView *appearanceSection;
 @property (nonatomic, strong) NSView *generalSection;
 @property (nonatomic, strong) NSView *pinnedSection;
+@property (nonatomic, strong) NSView *shortcutsSection;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, HyklKeycapButton *> *shortcutKeycapButtons;
+@property (nonatomic, copy, nullable) NSString *recordingAction;
+@property (nonatomic, strong, nullable) id keyEventMonitor;
 @property (nonatomic, strong) NSMutableArray<HyklThemeOptionView *> *themeOptions;
 @property (nonatomic, strong) NSMutableArray<NSTextField *> *primaryLabels;
 @property (nonatomic, strong) NSMutableArray<NSTextField *> *secondaryLabels;
@@ -239,7 +251,14 @@
 - (void)buildAppearanceSection;
 - (void)buildGeneralSection;
 - (void)buildPinnedSection;
+- (void)buildShortcutsSection;
 - (void)refreshControls;
+- (void)refreshShortcutKeycaps;
+- (void)keycapClicked:(HyklKeycapButton *)sender;
+- (void)resetKeybindingsAction:(id)sender;
+- (void)stopRecording;
+- (void)handleRecordingEvent:(NSEvent *)event;
+- (void)keybindingsDidChange:(NSNotification *)notification;
 - (void)applyTheme;
 - (void)updatePreviewAtPoint:(NSPoint)pointInBackdrop;
 - (NSTextField *)labelWithString:(NSString *)string font:(NSFont *)font primary:(BOOL)primary;
@@ -274,10 +293,15 @@
         _inputFields = [NSMutableArray array];
         _flatButtons = [NSMutableArray array];
         _pinFields = [NSMutableArray arrayWithCapacity:9];
+        _shortcutKeycapButtons = [NSMutableDictionary dictionary];
         _activePinIndex = 0;
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(themeDidChange:)
                                                      name:HyklThemeDidChangeNotification
+                                                   object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(keybindingsDidChange:)
+                                                     name:HyklKeybindingsDidChangeNotification
                                                    object:nil];
     }
     return self;
@@ -285,6 +309,10 @@
 
 - (void)dealloc
 {
+    if (self.keyEventMonitor != nil) {
+        [NSEvent removeMonitor:self.keyEventMonitor];
+        self.keyEventMonitor = nil;
+    }
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
@@ -393,7 +421,7 @@
     ]];
 
     NSSegmentedControl *sections = [NSSegmentedControl
-        segmentedControlWithLabels:@[@"Appearance", @"General", @"Pinned Folders"]
+        segmentedControlWithLabels:@[@"Appearance", @"General", @"Pinned Folders", @"Shortcuts"]
                       trackingMode:NSSegmentSwitchTrackingSelectOne
                             target:self
                             action:@selector(sectionChanged:)];
@@ -421,8 +449,9 @@
     self.appearanceSection = [[NSView alloc] initWithFrame:NSZeroRect];
     self.generalSection = [[NSView alloc] initWithFrame:NSZeroRect];
     self.pinnedSection = [[NSView alloc] initWithFrame:NSZeroRect];
+    self.shortcutsSection = [[NSView alloc] initWithFrame:NSZeroRect];
     NSArray<NSView *> *sectionsViews = @[
-        self.appearanceSection, self.generalSection, self.pinnedSection
+        self.appearanceSection, self.generalSection, self.pinnedSection, self.shortcutsSection
     ];
     for (NSView *section in sectionsViews) {
         section.translatesAutoresizingMaskIntoConstraints = NO;
@@ -438,6 +467,7 @@
     [self buildAppearanceSection];
     [self buildGeneralSection];
     [self buildPinnedSection];
+    [self buildShortcutsSection];
     [self sectionChanged:sections];
     [self applyTheme];
     [self refreshControls];
@@ -684,12 +714,234 @@
     ]];
 }
 
+- (void)buildShortcutsSection
+{
+    NSView *section = self.shortcutsSection;
+    NSTextField *title = [self labelWithString:@"Shortcuts"
+                                          font:[NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold]
+                                       primary:YES];
+    NSTextField *subtitle = [self labelWithString:@"Click a keycap to record a new shortcut."
+                                             font:[ThemeManager uiSmallFont]
+                                          primary:NO];
+    [section addSubview:title];
+    [section addSubview:subtitle];
+
+    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    scroll.hasVerticalScroller = YES;
+    scroll.hasHorizontalScroller = NO;
+    scroll.autohidesScrollers = YES;
+    scroll.borderType = NSNoBorder;
+    scroll.drawsBackground = NO;
+    [section addSubview:scroll];
+
+    NSButton *reset = [self flatButtonWithTitle:@"Reset Defaults"
+                                         action:@selector(resetKeybindingsAction:)];
+    [reset.heightAnchor constraintEqualToConstant:26.0].active = YES;
+    [reset.widthAnchor constraintEqualToConstant:130.0].active = YES;
+    [section addSubview:reset];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [title.leadingAnchor constraintEqualToAnchor:section.leadingAnchor],
+        [title.topAnchor constraintEqualToAnchor:section.topAnchor],
+        [subtitle.leadingAnchor constraintEqualToAnchor:section.leadingAnchor],
+        [subtitle.trailingAnchor constraintLessThanOrEqualToAnchor:section.trailingAnchor],
+        [subtitle.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:4.0],
+        [scroll.leadingAnchor constraintEqualToAnchor:section.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:section.trailingAnchor],
+        [scroll.topAnchor constraintEqualToAnchor:subtitle.bottomAnchor constant:10.0],
+        [scroll.bottomAnchor constraintEqualToAnchor:reset.topAnchor constant:-12.0],
+        [reset.leadingAnchor constraintEqualToAnchor:section.leadingAnchor],
+        [reset.bottomAnchor constraintEqualToAnchor:section.bottomAnchor],
+    ]];
+
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
+    KeybindingsManager *manager = KeybindingsManager.sharedManager;
+    const CGFloat documentWidth = 488.0;
+    const CGFloat keycapWidth = 118.0;
+    HyklSettingsFlippedView *document =
+        [[HyklSettingsFlippedView alloc] initWithFrame:NSMakeRect(0.0, 0.0, documentWidth, 1.0)];
+    CGFloat y = 0.0;
+    for (NSUInteger categoryIndex = 0; categoryIndex < 4; categoryIndex++) {
+        HyklKeybindingCategory category = (HyklKeybindingCategory)categoryIndex;
+        NSTextField *heading = [NSTextField labelWithString:
+            [KeybindingsManager titleForCategory:category]];
+        heading.frame = NSMakeRect(0.0, y, documentWidth, 16.0);
+        heading.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightSemibold];
+        heading.textColor = theme.textSecondary;
+        [document addSubview:heading];
+        y += 20.0;
+
+        for (HyklKeyBinding *binding in [manager actionsForCategory:category]) {
+            NSTextField *label = [NSTextField labelWithString:binding.label];
+            label.frame = NSMakeRect(0.0, y, documentWidth - keycapWidth - 8.0, 17.0);
+            label.font = [ThemeManager uiSmallFont];
+            label.textColor = theme.textPrimary;
+            label.lineBreakMode = NSLineBreakByTruncatingTail;
+            [document addSubview:label];
+            [self.primaryLabels addObject:label];
+
+            HyklKeycapButton *button = [[HyklKeycapButton alloc] initWithFrame:
+                NSMakeRect(documentWidth - keycapWidth, y, keycapWidth, 18.0)];
+            button.actionID = binding.action;
+            button.translatesAutoresizingMaskIntoConstraints = YES;
+            button.bordered = NO;
+            button.wantsLayer = YES;
+            button.target = self;
+            button.action = @selector(keycapClicked:);
+            [document addSubview:button];
+            self.shortcutKeycapButtons[binding.action] = button;
+            y += 21.0;
+        }
+        y += 8.0;
+    }
+    if (y < 1.0) {
+        y = 1.0;
+    }
+    document.frame = NSMakeRect(0.0, 0.0, documentWidth, y);
+    scroll.documentView = document;
+    [self refreshShortcutKeycaps];
+}
+
+- (void)refreshShortcutKeycaps
+{
+    if (self.shortcutKeycapButtons.count == 0) {
+        return;
+    }
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
+    CGFloat radius = ThemeManager.sharedManager.cornerRadius;
+    KeybindingsManager *manager = KeybindingsManager.sharedManager;
+    for (NSString *action in self.shortcutKeycapButtons) {
+        HyklKeycapButton *button = self.shortcutKeycapButtons[action];
+        BOOL recording = [self.recordingAction isEqualToString:action];
+        NSString *title = recording ? @"Press keys..." : [manager displayStringForAction:action];
+        if (title.length == 0) {
+            title = @"—";
+        }
+        button.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{
+            NSFontAttributeName: [ThemeManager uiSmallFont],
+            NSForegroundColorAttributeName: recording ? theme.accent : theme.textPrimary
+        }];
+        button.contentTintColor = recording ? theme.accent : theme.textSecondary;
+        button.wantsLayer = YES;
+        button.layer.backgroundColor = theme.paneActiveBg.CGColor;
+        button.layer.borderColor = (recording ? theme.accent : theme.hairline).CGColor;
+        button.layer.borderWidth = 1.0;
+        button.layer.cornerRadius = radius;
+    }
+}
+
+- (BOOL)isRecordingShortcut
+{
+    return self.recordingAction.length > 0;
+}
+
+- (void)stopRecording
+{
+    if (self.keyEventMonitor != nil) {
+        [NSEvent removeMonitor:self.keyEventMonitor];
+        self.keyEventMonitor = nil;
+    }
+    if (self.recordingAction.length > 0) {
+        self.recordingAction = nil;
+        [self refreshShortcutKeycaps];
+    }
+}
+
+- (void)keycapClicked:(HyklKeycapButton *)sender
+{
+    if (sender.actionID.length == 0) {
+        return;
+    }
+    [self stopRecording];
+    self.recordingAction = sender.actionID;
+    [self refreshShortcutKeycaps];
+    __weak SettingsController *weakSelf = self;
+    self.keyEventMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+                                                                 handler:^NSEvent * _Nullable(NSEvent *event) {
+        SettingsController *strong = weakSelf;
+        if (strong == nil) {
+            return event;
+        }
+        [strong handleRecordingEvent:event];
+        return nil;
+    }];
+}
+
+- (void)handleRecordingEvent:(NSEvent *)event
+{
+    if (self.recordingAction.length == 0) {
+        return;
+    }
+    NSEventModifierFlags rawModifiers =
+        event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    if ((rawModifiers & NSEventModifierFlagOption) != 0) {
+        NSBeep();
+        return;
+    }
+    if (event.keyCode == 53) {
+        [self stopRecording];
+        return;
+    }
+    KeybindingsManager *manager = KeybindingsManager.sharedManager;
+    HyklKeyBinding *template = [manager bindingForAction:self.recordingAction];
+    if (template == nil) {
+        [self stopRecording];
+        return;
+    }
+    NSEventModifierFlags modifiers = [KeybindingsManager normalizedModifiers:rawModifiers];
+    HyklKeyBinding *candidate = [[HyklKeyBinding alloc]
+        initWithAction:template.action
+                 label:template.label
+              category:template.category
+               keyCode:event.keyCode
+             modifiers:modifiers
+           chordPrefix:nil];
+    HyklKeyBinding *conflict = [manager conflictingBindingForBinding:candidate
+                                                     excludingAction:template.action];
+    if (conflict != nil) {
+        NSString *display = [KeybindingsManager displayStringForKeyCode:candidate.keyCode
+                                                             modifiers:candidate.modifiers
+                                                           chordPrefix:candidate.chordPrefix];
+        NSString *message = [NSString stringWithFormat:
+            @"%@ is already assigned to “%@”. Choose another shortcut.",
+            display, conflict.label];
+        [self stopRecording];
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.alertStyle = NSAlertStyleWarning;
+        alert.messageText = @"Shortcut Already In Use";
+        alert.informativeText = message;
+        [alert addButtonWithTitle:@"OK"];
+        [alert runModal];
+        return;
+    }
+    NSString *action = template.action;
+    [self stopRecording];
+    [manager setBinding:candidate forAction:action];
+    [self refreshShortcutKeycaps];
+}
+
+- (void)resetKeybindingsAction:(id)sender
+{
+    (void)sender;
+    [self stopRecording];
+    [KeybindingsManager.sharedManager resetToDefaults];
+    [self refreshShortcutKeycaps];
+}
+
+- (void)keybindingsDidChange:(NSNotification *)notification
+{
+    (void)notification;
+    [self refreshShortcutKeycaps];
+}
+
 - (void)showSettings
 {
     if (self.hostView == nil) {
         return;
     }
     [self buildOverlayIfNeeded];
+    [self stopRecording];
     _hasEnteredCard = NO;
     self.cardView.alphaValue = 1.0;
     self.backdropView.tintAlpha = 0.35;
@@ -718,6 +970,7 @@
     if (self.backdropView == nil || self.backdropView.hidden) {
         return;
     }
+    [self stopRecording];
     _hasEnteredCard = NO;
     self.backdropView.hidden = YES;
     self.presented = NO;
@@ -838,6 +1091,7 @@
         option.selected = [option.theme.identifier isEqualToString:theme.identifier];
         [option setNeedsDisplay:YES];
     }
+    [self refreshShortcutKeycaps];
 }
 
 - (void)sectionChanged:(NSSegmentedControl *)sender
@@ -846,6 +1100,7 @@
     self.appearanceSection.hidden = index != 0;
     self.generalSection.hidden = index != 1;
     self.pinnedSection.hidden = index != 2;
+    self.shortcutsSection.hidden = index != 3;
 }
 
 - (void)themeOptionClicked:(HyklThemeOptionView *)sender

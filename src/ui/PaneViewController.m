@@ -10,11 +10,100 @@
 
 #import "FileOpsController.h"
 #import "FileIconProvider.h"
+#import "KeybindingsManager.h"
 #import "PaneAppearance.h"
 #import "ThemeManager.h"
 #import "archive.h"
 #import "power.h"
 #import "vfs.h"
+
+enum {
+    HyklKeyCodeA = 0,
+    HyklKeyCodeS = 1,
+    HyklKeyCodeD = 2,
+    HyklKeyCodeF = 3,
+    HyklKeyCodeH = 4,
+    HyklKeyCodeG = 5,
+    HyklKeyCodeZ = 6,
+    HyklKeyCodeX = 7,
+    HyklKeyCodeC = 8,
+    HyklKeyCodeV = 9,
+    HyklKeyCodeB = 11,
+    HyklKeyCodeQ = 12,
+    HyklKeyCodeW = 13,
+    HyklKeyCodeE = 14,
+    HyklKeyCodeR = 15,
+    HyklKeyCodeY = 16,
+    HyklKeyCodeT = 17,
+    HyklKeyCode1 = 18,
+    HyklKeyCode2 = 19,
+    HyklKeyCode3 = 20,
+    HyklKeyCode4 = 21,
+    HyklKeyCode6 = 22,
+    HyklKeyCode5 = 23,
+    HyklKeyCodeEqual = 24,
+    HyklKeyCode9 = 25,
+    HyklKeyCode7 = 26,
+    HyklKeyCodeMinus = 27,
+    HyklKeyCode8 = 28,
+    HyklKeyCode0 = 29,
+    HyklKeyCodeRightBracket = 30,
+    HyklKeyCodeO = 31,
+    HyklKeyCodeU = 32,
+    HyklKeyCodeLeftBracket = 33,
+    HyklKeyCodeI = 34,
+    HyklKeyCodeP = 35,
+    HyklKeyCodeReturn = 36,
+    HyklKeyCodeL = 37,
+    HyklKeyCodeJ = 38,
+    HyklKeyCodeQuote = 39,
+    HyklKeyCodeK = 40,
+    HyklKeyCodeSemicolon = 41,
+    HyklKeyCodeBackslash = 42,
+    HyklKeyCodeComma = 43,
+    HyklKeyCodeSlash = 44,
+    HyklKeyCodeN = 45,
+    HyklKeyCodeM = 46,
+    HyklKeyCodePeriod = 47,
+    HyklKeyCodeTab = 48,
+    HyklKeyCodeSpace = 49,
+    HyklKeyCodeGrave = 50,
+    HyklKeyCodeDelete = 51,
+    HyklKeyCodeEscape = 53,
+    HyklKeyCodeKeypadEnter = 76,
+    HyklKeyCodeF5 = 96,
+    HyklKeyCodeF6 = 97,
+    HyklKeyCodeF7 = 98,
+    HyklKeyCodeF8 = 100,
+    HyklKeyCodeForwardDelete = 117,
+    HyklKeyCodeF2 = 120,
+    HyklKeyCodeLeft = 123,
+    HyklKeyCodeRight = 124,
+    HyklKeyCodeDown = 125,
+    HyklKeyCodeUp = 126,
+};
+
+static NSInteger HyklSlotFromAction(NSString *action, NSString *prefix)
+{
+    if (![action hasPrefix:prefix]) {
+        return -1;
+    }
+    NSString *suffix = [action substringFromIndex:prefix.length];
+    if (suffix.length == 0) {
+        return -1;
+    }
+    for (NSUInteger i = 0; i < suffix.length; i++) {
+        unichar ch = [suffix characterAtIndex:i];
+        if (ch < '0' || ch > '9') {
+            return -1;
+        }
+    }
+    NSInteger slot = suffix.integerValue;
+    if (slot < 1 || slot > 9) {
+        return -1;
+    }
+    return slot - 1;
+}
 
 @protocol HyklTableViewEvents <NSObject>
 - (BOOL)hyklTableView:(NSTableView *)tableView handleKeyDown:(NSEvent *)event;
@@ -178,7 +267,6 @@ typedef NS_ENUM(NSInteger, HyklHairlineEdge) {
 @end
 
 @interface HyklTableRowView : NSTableRowView
-@property (nonatomic, strong, nullable) NSColor *diffTint;
 @property (nonatomic, assign) BOOL paneActive;
 @property (nonatomic, assign) BOOL cursorRow;
 @property (nonatomic, assign) BOOL multiSelected;
@@ -188,12 +276,9 @@ typedef NS_ENUM(NSInteger, HyklHairlineEdge) {
 
 - (void)drawBackgroundInRect:(NSRect)dirtyRect
 {
+    (void)dirtyRect;
     HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
     CGFloat radius = ThemeManager.sharedManager.cornerRadius;
-    if (self.diffTint != nil) {
-        [self.diffTint setFill];
-        NSRectFillUsingOperation(dirtyRect, NSCompositingOperationSourceOver);
-    }
     if (!self.cursorRow && !self.multiSelected) {
         return;
     }
@@ -225,72 +310,6 @@ typedef NS_ENUM(NSInteger, HyklHairlineEdge) {
     (void)dirtyRect;
 }
 
-@end
-
-@interface HyklDiffBadgeView : NSView
-@property (nonatomic, copy) NSString *badgeText;
-@property (nonatomic, strong, nullable) NSColor *foregroundColor;
-@property (nonatomic, strong, nullable) NSColor *badgeFillColor;
-- (void)configureWithText:(NSString *)text foreground:(nullable NSColor *)foreground
-                     fill:(nullable NSColor *)fill;
-@end
-
-@implementation HyklDiffBadgeView
-
-- (NSSize)intrinsicContentSize
-{
-    if (self.badgeText.length == 0) {
-        return NSMakeSize(0.0, 0.0);
-    }
-    NSDictionary<NSAttributedStringKey, id> *attributes = @{
-        NSFontAttributeName: [ThemeManager badgeFont]
-    };
-    NSSize size = [self.badgeText sizeWithAttributes:attributes];
-    return NSMakeSize(ceil(size.width) + 8.0, ceil(size.height) + 2.0);
-}
-
-- (void)configureWithText:(NSString *)text foreground:(nullable NSColor *)foreground
-                     fill:(nullable NSColor *)fill
-{
-    self.badgeText = text ?: @"";
-    self.foregroundColor = foreground;
-    self.badgeFillColor = fill;
-    [self invalidateIntrinsicContentSize];
-    [self setNeedsDisplay:YES];
-}
-
-- (void)drawRect:(NSRect)dirtyRect
-{
-    (void)dirtyRect;
-    if (self.badgeText.length == 0 || self.badgeFillColor == nil
-        || self.foregroundColor == nil) {
-        return;
-    }
-    CGFloat radius = ThemeManager.sharedManager.cornerRadius;
-    NSRect bounds = NSInsetRect(self.bounds, 0.5, 0.5);
-    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:bounds
-                                                          xRadius:radius
-                                                          yRadius:radius];
-    [self.badgeFillColor setFill];
-    [path fill];
-    NSDictionary<NSAttributedStringKey, id> *attributes = @{
-        NSFontAttributeName: [ThemeManager badgeFont],
-        NSForegroundColorAttributeName: self.foregroundColor
-    };
-    NSSize textSize = [self.badgeText sizeWithAttributes:attributes];
-    NSPoint point = NSMakePoint((NSWidth(self.bounds) - textSize.width) / 2.0,
-                                (NSHeight(self.bounds) - textSize.height) / 2.0);
-    [self.badgeText drawAtPoint:point withAttributes:attributes];
-}
-
-@end
-
-@interface HyklNameCellView : NSTableCellView
-@property (nonatomic, strong) HyklDiffBadgeView *badgeView;
-@property (nonatomic, strong) NSLayoutConstraint *textTrailingConstraint;
-@end
-
-@implementation HyklNameCellView
 @end
 
 static NSString *HyklFormatByteCount(uint64_t bytes)
@@ -361,8 +380,6 @@ static NSString *HyklFormatDate(int64_t seconds)
     uint32_t *_filteredIndices;
     size_t _filteredCapacity;
     size_t _filteredCount;
-    HyklDiffStatus *_diffStatus;
-    size_t _diffStatusCount;
     HyklOpControl *_sizeControl;
 }
 
@@ -378,7 +395,8 @@ static NSString *HyklFormatDate(int64_t seconds)
 @property (nonatomic, strong) HyklBarView *pathBar;
 @property (nonatomic, strong) NSTextField *pathField;
 @property (nonatomic, strong) HyklBarView *filterBar;
-@property (nonatomic, strong) NSSearchField *filterField;
+@property (nonatomic, strong) NSImageView *filterIconView;
+@property (nonatomic, strong) NSTextField *filterField;
 @property (nonatomic, strong) HyklBarView *statusBar;
 @property (nonatomic, strong) NSTextField *statusField;
 @property (nonatomic, strong) NSStackView *tabBar;
@@ -398,7 +416,6 @@ static NSString *HyklFormatDate(int64_t seconds)
 @property (nonatomic, assign) NSInteger cursorRow;
 @property (nonatomic, copy) NSString *pendingPrefix;
 @property (nonatomic, assign) BOOL updatingSelection;
-@property (nonatomic, assign) BOOL compareEnabled;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDictionary *> *folderSizeCache;
 @property (nonatomic, assign) uint64_t sizeGeneration;
 @property (nonatomic, copy, nullable) NSString *pendingRevealDirectory;
@@ -434,12 +451,6 @@ static NSString *HyklFormatDate(int64_t seconds)
 - (void)syncTableSelection;
 - (void)updateCutAppearance;
 - (void)applyCutAppearanceToRowView:(NSTableRowView *)rowView row:(NSInteger)row;
-- (void)clearDiff;
-- (void)recomputeOwnDiff;
-- (HyklDiffStatus)diffStatusForEntry:(const HyklEntry *)entry;
-- (NSString *)diffLabelForStatus:(HyklDiffStatus)status;
-- (NSColor *)diffColorForStatus:(HyklDiffStatus)status;
-- (NSColor *)diffBackgroundColorForStatus:(HyklDiffStatus)status;
 - (void)cancelSizeTask;
 - (NSDictionary *)cachedSizeForEntry:(const HyklEntry *)entry name:(NSString *)name;
 - (void)calculateFolderSizesForNames:(NSArray<NSString *> *)names mtimes:(NSDictionary *)mtimes;
@@ -467,6 +478,7 @@ static NSString *HyklFormatDate(int64_t seconds)
 - (void)showInvalidNameAlert;
 - (void)resetPendingPrefix;
 - (void)resetPendingPrefixAndClearSelection;
+- (BOOL)performKeybindingAction:(NSString *)action;
 - (BOOL)isEditingText;
 - (void)copy:(id)sender;
 - (void)cut:(id)sender;
@@ -499,10 +511,7 @@ static NSString *HyklFormatDate(int64_t seconds)
         _filteredIndices = NULL;
         _filteredCapacity = 0;
         _filteredCount = 0;
-        _diffStatus = NULL;
-        _diffStatusCount = 0;
         _sizeControl = NULL;
-        _compareEnabled = NO;
         _sizeGeneration = 0;
         _folderSizeCache = [NSMutableDictionary dictionary];
         _tabs = [NSMutableArray array];
@@ -564,9 +573,6 @@ static NSString *HyklFormatDate(int64_t seconds)
     hykl_dir_free(&_dirList);
     free(_filteredIndices);
     _filteredIndices = NULL;
-    free(_diffStatus);
-    _diffStatus = NULL;
-    _diffStatusCount = 0;
 }
 
 - (void)loadView
@@ -607,6 +613,9 @@ static NSString *HyklFormatDate(int64_t seconds)
     pathField.backgroundColor = NSColor.clearColor;
     pathField.focusRingType = NSFocusRingTypeNone;
     pathField.usesSingleLineMode = YES;
+    pathField.cell.wraps = NO;
+    pathField.cell.scrollable = YES;
+    pathField.lineBreakMode = NSLineBreakByTruncatingTail;
     pathField.font = [ThemeManager uiSmallFont];
     pathField.textColor = self.isActive ? theme.textPrimary : theme.textSecondary;
     pathField.placeholderString = @"Path";
@@ -621,17 +630,33 @@ static NSString *HyklFormatDate(int64_t seconds)
     filterBar.fillColor = theme.filterInputBg;
     filterBar.hidden = YES;
 
-    NSSearchField *filterField = [[NSSearchField alloc] initWithFrame:NSZeroRect];
+    NSImageView *filterIcon = [[NSImageView alloc] initWithFrame:NSZeroRect];
+    filterIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    NSImage *filterSymbol = [NSImage imageWithSystemSymbolName:@"line.3.horizontal.decrease"
+                                      accessibilityDescription:nil];
+    filterSymbol = [filterSymbol imageWithSymbolConfiguration:
+        [NSImageSymbolConfiguration configurationWithPointSize:11.0 weight:NSFontWeightMedium]];
+    filterIcon.image = filterSymbol;
+    filterIcon.imageScaling = NSImageScaleProportionallyDown;
+    filterIcon.contentTintColor = theme.textSecondary;
+    [filterBar addSubview:filterIcon];
+    self.filterIconView = filterIcon;
+
+    NSTextField *filterField = [[NSTextField alloc] initWithFrame:NSZeroRect];
     filterField.translatesAutoresizingMaskIntoConstraints = NO;
     filterField.placeholderString = @"Filter...";
     filterField.font = [ThemeManager uiSmallFont];
     filterField.textColor = theme.textPrimary;
+    filterField.bordered = NO;
     filterField.bezeled = NO;
     filterField.drawsBackground = NO;
     filterField.backgroundColor = NSColor.clearColor;
     filterField.focusRingType = NSFocusRingTypeNone;
+    filterField.usesSingleLineMode = YES;
+    filterField.cell.wraps = NO;
+    filterField.cell.scrollable = YES;
+    filterField.lineBreakMode = NSLineBreakByTruncatingTail;
     filterField.delegate = self;
-    filterField.sendsSearchStringImmediately = YES;
     filterField.target = self;
     filterField.action = @selector(filterFieldAction:);
     [filterBar addSubview:filterField];
@@ -734,8 +759,7 @@ static NSString *HyklFormatDate(int64_t seconds)
         [pathBar.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
         [pathBar.heightAnchor constraintEqualToConstant:[ThemeManager pathbarH]],
 
-        [pathField.topAnchor constraintEqualToAnchor:pathBar.topAnchor],
-        [pathField.bottomAnchor constraintEqualToAnchor:pathBar.bottomAnchor],
+        [pathField.centerYAnchor constraintEqualToAnchor:pathBar.centerYAnchor],
         [pathField.leadingAnchor constraintEqualToAnchor:pathBar.leadingAnchor constant:[ThemeManager padX]],
         [pathField.trailingAnchor constraintEqualToAnchor:pathBar.trailingAnchor constant:-[ThemeManager padX]],
 
@@ -744,10 +768,13 @@ static NSString *HyklFormatDate(int64_t seconds)
         [filterBar.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
         self.filterBarHeightConstraint,
 
-        [filterField.topAnchor constraintEqualToAnchor:filterBar.topAnchor],
-        [filterField.bottomAnchor constraintEqualToAnchor:filterBar.bottomAnchor constant:-1.0],
-        [filterField.leadingAnchor constraintEqualToAnchor:filterBar.leadingAnchor constant:[ThemeManager padX]],
-        [filterField.trailingAnchor constraintEqualToAnchor:filterBar.trailingAnchor constant:-[ThemeManager padX]],
+        [filterIcon.leadingAnchor constraintEqualToAnchor:filterBar.leadingAnchor constant:10.0],
+        [filterIcon.centerYAnchor constraintEqualToAnchor:filterBar.centerYAnchor],
+        [filterIcon.widthAnchor constraintEqualToConstant:12.0],
+        [filterIcon.heightAnchor constraintEqualToConstant:12.0],
+        [filterField.centerYAnchor constraintEqualToAnchor:filterBar.centerYAnchor],
+        [filterField.leadingAnchor constraintEqualToAnchor:filterIcon.trailingAnchor constant:6.0],
+        [filterField.trailingAnchor constraintEqualToAnchor:filterBar.trailingAnchor constant:-10.0],
 
         [scrollView.topAnchor constraintEqualToAnchor:filterBar.bottomAnchor],
         [scrollView.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
@@ -864,12 +891,14 @@ static NSString *HyklFormatDate(int64_t seconds)
     self.filterBar.fillColor = theme.filterInputBg;
     self.filterBar.edgeColor = theme.hairline;
     [self.filterBar setNeedsDisplay:YES];
+    self.filterField.bordered = NO;
     self.filterField.bezeled = NO;
     self.filterField.drawsBackground = NO;
     self.filterField.backgroundColor = NSColor.clearColor;
     self.filterField.focusRingType = NSFocusRingTypeNone;
     self.filterField.font = [ThemeManager uiSmallFont];
     self.filterField.textColor = theme.textPrimary;
+    self.filterIconView.contentTintColor = theme.textSecondary;
 
     self.scrollView.borderType = NSNoBorder;
     self.scrollView.drawsBackground = YES;
@@ -1417,7 +1446,6 @@ static NSString *HyklFormatDate(int64_t seconds)
     NSString *selectedName = self.pendingRevealName ?: state.selectedName;
     self.pendingRevealName = nil;
     hykl_dir_free(&_dirList);
-    [self clearDiff];
     _dirList = list;
     self.lastError = 0;
     [self recomputeFilter];
@@ -1451,13 +1479,6 @@ static NSString *HyklFormatDate(int64_t seconds)
             self.pendingRevealName = nil;
         }
         [self stopWatcher];
-        if (self.compareEnabled && self.otherPane != nil && self.otherPane != self
-            && self.otherPane.compareEnabled) {
-            PaneViewController *other = self.otherPane;
-            [other recomputeOwnDiff];
-            [other reloadTablePreservingSelection];
-            [other updateCutAppearance];
-        }
         [self updateStatus];
         return;
     }
@@ -1476,11 +1497,9 @@ static NSString *HyklFormatDate(int64_t seconds)
         selectedName = [self selectedEntryName];
     }
     hykl_dir_free(&_dirList);
-    [self clearDiff];
     _dirList = list;
     self.lastError = 0;
     [self recomputeFilter];
-    [self recomputeOwnDiff];
     [self.tableView reloadData];
     [self updateCutAppearance];
     if (selectedName != nil) {
@@ -1489,14 +1508,6 @@ static NSString *HyklFormatDate(int64_t seconds)
         [self clearSelectionState];
     }
     [self updateStatus];
-    if (self.compareEnabled && self.otherPane != nil && self.otherPane != self
-        && self.otherPane.compareEnabled) {
-        PaneViewController *other = self.otherPane;
-        [other recomputeOwnDiff];
-        [other.tableView reloadData];
-        [other updateCutAppearance];
-        [other updateStatus];
-    }
     if ([self.delegate respondsToSelector:@selector(pane:didNavigateToPath:)]) {
         [self.delegate pane:self didNavigateToPath:self.currentPath];
     }
@@ -1505,7 +1516,6 @@ static NSString *HyklFormatDate(int64_t seconds)
 - (void)clearList
 {
     hykl_dir_free(&_dirList);
-    [self clearDiff];
     _filteredCount = 0;
     self.pendingPrefix = @"";
     [self.tableView reloadData];
@@ -1571,10 +1581,7 @@ static NSString *HyklFormatDate(int64_t seconds)
     BOOL cut = fullPath.length > 0 && [[FileOpsController sharedController] isPathCut:fullPath];
     rowView.alphaValue = cut ? 0.65 : 1.0;
     if ([rowView isKindOfClass:[HyklTableRowView class]]) {
-        HyklDiffStatus status = [self diffStatusForEntry:entry];
-        BOOL showDiff = self.compareEnabled && status != HYKL_DIFF_SAME;
         HyklTableRowView *hyklRow = (HyklTableRowView *)rowView;
-        hyklRow.diffTint = showDiff ? [self diffBackgroundColorForStatus:status] : nil;
         hyklRow.paneActive = self.isActive;
         hyklRow.cursorRow = (row == self.cursorRow);
         hyklRow.multiSelected = [self.markedRows containsIndex:(NSUInteger)row];
@@ -1639,33 +1646,6 @@ static NSString *HyklFormatDate(int64_t seconds)
         baseStatus = [NSString stringWithFormat:@"%zu items", _filteredCount];
     }
     NSMutableString *status = [baseStatus mutableCopy];
-    if (self.compareEnabled && _diffStatus != NULL && _diffStatusCount > 0) {
-        NSUInteger only = 0;
-        NSUInteger newer = 0;
-        NSUInteger older = 0;
-        NSUInteger sizeDiff = 0;
-        for (size_t i = 0; i < _diffStatusCount; i++) {
-            switch (_diffStatus[i]) {
-                case HYKL_DIFF_ONLY_HERE:
-                    only++;
-                    break;
-                case HYKL_DIFF_NEWER:
-                    newer++;
-                    break;
-                case HYKL_DIFF_OLDER:
-                    older++;
-                    break;
-                case HYKL_DIFF_DIFF_SIZE:
-                    sizeDiff++;
-                    break;
-                case HYKL_DIFF_SAME:
-                    break;
-            }
-        }
-        [status appendFormat:@" | Compare: %lu only, %lu new, %lu old, %lu size",
-                             (unsigned long)only, (unsigned long)newer,
-                             (unsigned long)older, (unsigned long)sizeDiff];
-    }
     if (self.lastError >= 0) {
         NSInteger row = [self currentRowIndex];
         const HyklEntry *entry = [self entryForRow:row];
@@ -1690,6 +1670,12 @@ static NSString *HyklFormatDate(int64_t seconds)
         ? [NSString stringWithFormat:@"[%@] ", self.pendingPrefix]
         : @"";
     NSString *display = [prefixToken stringByAppendingString:status];
+    NSUInteger prefixLocation = 0;
+    if (self.archivePath.length > 0) {
+        NSString *marker = @"[ARCHIVE PREVIEW · read-only] ";
+        display = [marker stringByAppendingString:display];
+        prefixLocation = marker.length;
+    }
     HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
     NSMutableAttributedString *attributed = [[NSMutableAttributedString alloc] initWithString:display
         attributes:@{
@@ -1699,7 +1685,7 @@ static NSString *HyklFormatDate(int64_t seconds)
     if (prefixToken.length > 0) {
         [attributed addAttribute:NSForegroundColorAttributeName
                            value:theme.accent
-                           range:NSMakeRange(0, prefixToken.length)];
+                           range:NSMakeRange(prefixLocation, prefixToken.length)];
     }
     self.statusField.attributedStringValue = attributed;
 }
@@ -1799,14 +1785,6 @@ static NSString *HyklFormatDate(int64_t seconds)
     if (_dirList.count > 0) {
         hykl_dir_sort(&_dirList, self.sortKey, self.sortAscending, true);
     }
-    [self recomputeOwnDiff];
-    if (self.compareEnabled && self.otherPane != nil && self.otherPane != self
-        && self.otherPane.compareEnabled) {
-        PaneViewController *other = self.otherPane;
-        [other recomputeOwnDiff];
-        [other updateCutAppearance];
-        [other updateStatus];
-    }
     [self reloadTablePreservingSelection];
 }
 
@@ -1840,58 +1818,40 @@ static NSString *HyklFormatDate(int64_t seconds)
     HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
     NSTableCellView *cell = [tableView makeViewWithIdentifier:identifier owner:self];
     if (cell == nil) {
+        cell = [[NSTableCellView alloc] initWithFrame:NSZeroRect];
+        cell.identifier = identifier;
+        NSTextField *textField = [NSTextField labelWithString:@""];
+        textField.translatesAutoresizingMaskIntoConstraints = NO;
+        textField.usesSingleLineMode = YES;
+        textField.bezeled = NO;
+        textField.drawsBackground = NO;
         if ([identifier isEqualToString:@"name"]) {
-            HyklNameCellView *nameCell = [[HyklNameCellView alloc] initWithFrame:NSZeroRect];
-            nameCell.identifier = identifier;
-            NSTextField *textField = [NSTextField labelWithString:@""];
-            textField.translatesAutoresizingMaskIntoConstraints = NO;
-            textField.usesSingleLineMode = YES;
-            textField.bezeled = NO;
-            textField.drawsBackground = NO;
             textField.font = [ThemeManager uiFont];
             textField.lineBreakMode = NSLineBreakByTruncatingMiddle;
-            [nameCell addSubview:textField];
-            nameCell.textField = textField;
-
-            NSImageView *imageView = [[NSImageView alloc] initWithFrame:NSZeroRect];
-            imageView.translatesAutoresizingMaskIntoConstraints = NO;
-            imageView.imageScaling = NSImageScaleProportionallyDown;
-            [nameCell addSubview:imageView];
-            nameCell.imageView = imageView;
-
-            HyklDiffBadgeView *badge = [[HyklDiffBadgeView alloc] initWithFrame:NSZeroRect];
-            badge.translatesAutoresizingMaskIntoConstraints = NO;
-            badge.hidden = YES;
-            [nameCell addSubview:badge];
-            nameCell.badgeView = badge;
-            nameCell.textTrailingConstraint =
-                [textField.trailingAnchor constraintEqualToAnchor:badge.leadingAnchor constant:0.0];
-            [NSLayoutConstraint activateConstraints:@[
-                [imageView.leadingAnchor constraintEqualToAnchor:nameCell.leadingAnchor constant:8.0],
-                [imageView.centerYAnchor constraintEqualToAnchor:nameCell.centerYAnchor],
-                [imageView.widthAnchor constraintEqualToConstant:16.0],
-                [imageView.heightAnchor constraintEqualToConstant:16.0],
-                [textField.leadingAnchor constraintEqualToAnchor:imageView.trailingAnchor constant:6.0],
-                nameCell.textTrailingConstraint,
-                [textField.centerYAnchor constraintEqualToAnchor:nameCell.centerYAnchor],
-                [badge.trailingAnchor constraintEqualToAnchor:nameCell.trailingAnchor constant:-8.0],
-                [badge.centerYAnchor constraintEqualToAnchor:nameCell.centerYAnchor],
-            ]];
-            cell = nameCell;
         } else {
-            cell = [[NSTableCellView alloc] initWithFrame:NSZeroRect];
-            cell.identifier = identifier;
-            NSTextField *textField = [NSTextField labelWithString:@""];
-            textField.translatesAutoresizingMaskIntoConstraints = NO;
-            textField.usesSingleLineMode = YES;
-            textField.bezeled = NO;
-            textField.drawsBackground = NO;
             textField.font = [ThemeManager monoFont];
             textField.lineBreakMode = NSLineBreakByTruncatingTail;
             textField.alignment = NSTextAlignmentRight;
             textField.textColor = theme.textSecondary;
-            [cell addSubview:textField];
-            cell.textField = textField;
+        }
+        [cell addSubview:textField];
+        cell.textField = textField;
+        if ([identifier isEqualToString:@"name"]) {
+            NSImageView *imageView = [[NSImageView alloc] initWithFrame:NSZeroRect];
+            imageView.translatesAutoresizingMaskIntoConstraints = NO;
+            imageView.imageScaling = NSImageScaleProportionallyDown;
+            [cell addSubview:imageView];
+            cell.imageView = imageView;
+            [NSLayoutConstraint activateConstraints:@[
+                [imageView.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor constant:8.0],
+                [imageView.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor],
+                [imageView.widthAnchor constraintEqualToConstant:16.0],
+                [imageView.heightAnchor constraintEqualToConstant:16.0],
+                [textField.leadingAnchor constraintEqualToAnchor:imageView.trailingAnchor constant:6.0],
+                [textField.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor constant:-8.0],
+                [textField.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor],
+            ]];
+        } else {
             [NSLayoutConstraint activateConstraints:@[
                 [textField.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor constant:[ThemeManager padX]],
                 [textField.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor constant:-[ThemeManager padX]],
@@ -1907,8 +1867,6 @@ static NSString *HyklFormatDate(int64_t seconds)
     BOOL cut = fullPath.length > 0 && [[FileOpsController sharedController] isPathCut:fullPath];
     if ([identifier isEqualToString:@"name"]) {
         cell.textField.font = [ThemeManager uiFont];
-        HyklDiffStatus diff = [self diffStatusForEntry:entry];
-        BOOL showDiff = self.compareEnabled && diff != HYKL_DIFF_SAME;
         NSColor *nameColor = cut ? theme.textCut : theme.textPrimary;
         NSMutableAttributedString *attributed = [[NSMutableAttributedString alloc] initWithString:name
             attributes:@{
@@ -1916,22 +1874,6 @@ static NSString *HyklFormatDate(int64_t seconds)
                 NSForegroundColorAttributeName: nameColor
             }];
         cell.textField.attributedStringValue = attributed;
-        if ([cell isKindOfClass:[HyklNameCellView class]]) {
-            HyklNameCellView *nameCell = (HyklNameCellView *)cell;
-            if (showDiff) {
-                NSString *badge = [NSString stringWithFormat:@"[%@]", [self diffLabelForStatus:diff]];
-                [nameCell.badgeView configureWithText:badge
-                                           foreground:[self diffColorForStatus:diff]
-                                                 fill:[self diffBackgroundColorForStatus:diff]];
-                nameCell.badgeView.hidden = NO;
-                nameCell.textTrailingConstraint.constant = -6.0;
-            } else {
-                [nameCell.badgeView configureWithText:@"" foreground:nil fill:nil];
-                nameCell.badgeView.hidden = YES;
-                nameCell.textTrailingConstraint.constant = 0.0;
-            }
-            [nameCell setNeedsLayout:YES];
-        }
         cell.imageView.image = [self iconForEntry:entry name:name];
         BOOL minimalIcons = ThemeManager.sharedManager.iconStyle == HyklIconStyleMinimal;
         if (minimalIcons && cut) {
@@ -2084,128 +2026,6 @@ static NSString *HyklFormatDate(int64_t seconds)
 }
 
 #pragma mark - Power features
-
-- (void)clearDiff
-{
-    free(_diffStatus);
-    _diffStatus = NULL;
-    _diffStatusCount = 0;
-}
-
-- (void)recomputeOwnDiff
-{
-    [self clearDiff];
-    PaneViewController *other = self.otherPane;
-    if (!self.compareEnabled || other == nil || other == self) {
-        return;
-    }
-    size_t ownCount = _dirList.count;
-    size_t otherCount = other->_dirList.count;
-    HyklDiffStatus *ownStatus = ownCount > 0 ? calloc(ownCount, sizeof(HyklDiffStatus)) : NULL;
-    HyklDiffStatus *otherStatus = otherCount > 0 ? calloc(otherCount, sizeof(HyklDiffStatus)) : NULL;
-    if ((ownCount > 0 && ownStatus == NULL) || (otherCount > 0 && otherStatus == NULL)) {
-        free(ownStatus);
-        free(otherStatus);
-        return;
-    }
-    int rc = hykl_dir_compare(&_dirList, &other->_dirList, ownStatus, otherStatus);
-    if (rc == 0) {
-        _diffStatus = ownStatus;
-        _diffStatusCount = ownCount;
-    } else {
-        free(ownStatus);
-    }
-    free(otherStatus);
-}
-
-- (HyklDiffStatus)diffStatusForEntry:(const HyklEntry *)entry
-{
-    if (!self.compareEnabled || entry == NULL || _diffStatus == NULL || _dirList.entries == NULL) {
-        return HYKL_DIFF_SAME;
-    }
-    NSInteger index = (NSInteger)(entry - _dirList.entries);
-    if (index < 0 || (size_t)index >= _diffStatusCount) {
-        return HYKL_DIFF_SAME;
-    }
-    return _diffStatus[index];
-}
-
-- (NSString *)diffLabelForStatus:(HyklDiffStatus)status
-{
-    switch (status) {
-        case HYKL_DIFF_ONLY_HERE:
-            return @"ONLY";
-        case HYKL_DIFF_NEWER:
-            return @"NEW";
-        case HYKL_DIFF_OLDER:
-            return @"OLD";
-        case HYKL_DIFF_DIFF_SIZE:
-            return @"SIZE";
-        case HYKL_DIFF_SAME:
-            return @"";
-    }
-    return @"";
-}
-
-- (NSColor *)diffColorForStatus:(HyklDiffStatus)status
-{
-    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
-    switch (status) {
-        case HYKL_DIFF_ONLY_HERE:
-            return theme.diffOnlyFg;
-        case HYKL_DIFF_NEWER:
-            return theme.diffNewFg;
-        case HYKL_DIFF_OLDER:
-            return theme.diffOldFg;
-        case HYKL_DIFF_DIFF_SIZE:
-            return theme.diffSizeFg;
-        case HYKL_DIFF_SAME:
-            return theme.textSecondary;
-    }
-    return theme.textSecondary;
-}
-
-- (NSColor *)diffBackgroundColorForStatus:(HyklDiffStatus)status
-{
-    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
-    switch (status) {
-        case HYKL_DIFF_ONLY_HERE:
-            return theme.diffOnlyBg;
-        case HYKL_DIFF_NEWER:
-            return theme.diffNewBg;
-        case HYKL_DIFF_OLDER:
-            return theme.diffOldBg;
-        case HYKL_DIFF_DIFF_SIZE:
-            return theme.diffSizeBg;
-        case HYKL_DIFF_SAME:
-            return NSColor.clearColor;
-    }
-    return NSColor.clearColor;
-}
-
-- (void)toggleCompareWithOtherPane
-{
-    PaneViewController *other = self.otherPane;
-    if (other == nil || other == self) {
-        return;
-    }
-    BOOL enable = !self.compareEnabled;
-    self.compareEnabled = enable;
-    other.compareEnabled = enable;
-    if (enable) {
-        [self recomputeOwnDiff];
-        [other recomputeOwnDiff];
-    } else {
-        [self clearDiff];
-        [other clearDiff];
-    }
-    [self.tableView reloadData];
-    [other.tableView reloadData];
-    [self updateCutAppearance];
-    [other updateCutAppearance];
-    [self updateStatus];
-    [other updateStatus];
-}
 
 - (void)cancelSizeTask
 {
@@ -2601,7 +2421,7 @@ static NSString *HyklFormatDate(int64_t seconds)
 - (void)filterFieldAction:(id)sender
 {
     (void)sender;
-    [self focusTable];
+    [self reloadTablePreservingSelection];
 }
 
 - (void)controlTextDidBeginEditing:(NSNotification *)notification
@@ -2642,7 +2462,16 @@ static NSString *HyklFormatDate(int64_t seconds)
         }
         if (commandSelector == @selector(insertNewline:)
             || commandSelector == @selector(insertNewlineIgnoringFieldEditor:)) {
-            [self focusTable];
+            [self reloadTablePreservingSelection];
+            NSWindow *window = self.view.window;
+            if (window != nil) {
+                [window makeFirstResponder:self.tableView];
+            }
+            if (self.tableView.numberOfRows > 0) {
+                [self.tableView selectRowIndexes:[NSIndexSet indexSetWithIndex:0]
+                            byExtendingSelection:NO];
+                [self.tableView scrollRowToVisible:0];
+            }
             return YES;
         }
     }
@@ -3258,6 +3087,185 @@ static NSString *HyklFormatDate(int64_t seconds)
     [self updateStatus];
 }
 
+- (BOOL)performKeybindingAction:(NSString *)action
+{
+    NSInteger rowCount = (NSInteger)_filteredCount;
+    if ([action isEqualToString:HyklActionMoveDown]) {
+        [self moveCursorBy:1 clearMarks:NO];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionMoveUp]) {
+        [self moveCursorBy:-1 clearMarks:NO];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionParentDirectory]) {
+        [self navigateToParent];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionOpenSelected]) {
+        [self openSelectedItem];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionTop]) {
+        [self moveCursorToRow:0 clearMarks:NO];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionBottom]) {
+        [self moveCursorToRow:rowCount - 1 clearMarks:NO];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionPageDown]) {
+        [self moveCursorBy:[self halfPageRows] clearMarks:NO];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionPageUp]) {
+        [self moveCursorBy:-[self halfPageRows] clearMarks:NO];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionFocusLeftPane]) {
+        if ([self.delegate respondsToSelector:@selector(paneDidRequestFocusLeftPane:)]) {
+            [self.delegate paneDidRequestFocusLeftPane:self];
+        }
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionFocusRightPane]) {
+        if ([self.delegate respondsToSelector:@selector(paneDidRequestFocusRightPane:)]) {
+            [self.delegate paneDidRequestFocusRightPane:self];
+        }
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionSwitchPane]) {
+        if ([self.delegate respondsToSelector:@selector(paneDidRequestSwitchPane:)]) {
+            [self.delegate paneDidRequestSwitchPane:self];
+        }
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionQuickLook]) {
+        [self quickLookSelectedItem];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionFocusPathField]) {
+        [self focusPathField];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionFocusFilterField]) {
+        [self focusFilterField];
+        return YES;
+    }
+    NSInteger pinnedSlot = HyklSlotFromAction(action, HyklActionPinnedSlotPrefix);
+    if (pinnedSlot >= 0) {
+        [self navigateToPinnedSlot:(NSUInteger)pinnedSlot];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionCreateFolder]) {
+        [self createFolder];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionRename]) {
+        [self renameCurrentItem];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionTrash]) {
+        [self trashSelectedItems];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionDeletePermanently]) {
+        [self deleteSelectedItemsPermanently];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionCopy]) {
+        [self copySelectedToClipboard];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionCut]) {
+        [self cutSelectedToClipboard];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionPaste]) {
+        [self pasteFromClipboard];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionCopyToOtherPane]) {
+        [self copySelectedToOtherPane];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionMoveToOtherPane]) {
+        [self moveSelectedToOtherPane];
+        return YES;
+    }
+    NSInteger moveSlot = HyklSlotFromAction(action, HyklActionMoveToPinnedSlotPrefix);
+    if (moveSlot >= 0) {
+        [self transferSelectionToPinnedSlot:(NSUInteger)moveSlot move:YES];
+        return YES;
+    }
+    NSInteger copySlot = HyklSlotFromAction(action, HyklActionCopyToPinnedSlotPrefix);
+    if (copySlot >= 0) {
+        [self transferSelectionToPinnedSlot:(NSUInteger)copySlot move:NO];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionSearch]) {
+        [self requestSearch];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionToggleHidden]) {
+        [self toggleHiddenFiles];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionReload]) {
+        [self reload];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionToggleMark]) {
+        [self toggleMarkAndAdvance];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionToggleMultiSelect]) {
+        [self toggleMultiSelectionOrSelectAll];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionCalculateSelectedSize]) {
+        [self calculateSelectedFolderSizes];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionCalculateAllSizes]) {
+        [self calculateAllFolderSizes];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionBatchRename]) {
+        [self requestBatchRename];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionNewTab]) {
+        [self newTab];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionCloseTab]) {
+        if (self.tabCount > 1) {
+            [self closeCurrentTab];
+        } else if ([self.delegate respondsToSelector:@selector(paneDidRequestCloseWindow:)]) {
+            [self.delegate paneDidRequestCloseWindow:self];
+        }
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionNextTab]) {
+        [self selectNextTab];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionPreviousTab]) {
+        [self selectPreviousTab];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionPinCurrentDirectory]) {
+        [self pinCurrentDirectory];
+        return YES;
+    }
+    if ([action isEqualToString:HyklActionOpenInTerminal]) {
+        [self openInTerminal];
+        return YES;
+    }
+    return NO;
+}
+
 - (BOOL)hyklTableView:(NSTableView *)tableView handleKeyDown:(NSEvent *)event
 {
     (void)tableView;
@@ -3267,385 +3275,60 @@ static NSString *HyklFormatDate(int64_t seconds)
     }
     BOOL command = (modifiers & NSEventModifierFlagCommand) != 0;
     BOOL control = (modifiers & NSEventModifierFlagControl) != 0;
-    BOOL shift = (modifiers & NSEventModifierFlagShift) != 0;
     unsigned short keyCode = event.keyCode;
-    NSString *characters = event.charactersIgnoringModifiers;
-    unichar raw = characters.length > 0 ? [characters characterAtIndex:0] : 0;
-    unichar lower = raw;
-    if (lower >= 'A' && lower <= 'Z') {
-        lower = (unichar)(lower + ('a' - 'A'));
-    }
-    NSInteger rowCount = (NSInteger)_filteredCount;
 
-    if (keyCode == 53 && !command && !control) {
+    if (keyCode == HyklKeyCodeEscape && !command && !control) {
         [self resetPendingPrefixAndClearSelection];
         return YES;
     }
 
-    if (command && !control) {
-        [self resetPendingPrefix];
-        if (lower == 'w' && !shift) {
-            if (self.tabCount > 1) {
-                [self closeCurrentTab];
-            } else if ([self.delegate respondsToSelector:@selector(paneDidRequestCloseWindow:)]) {
-                [self.delegate paneDidRequestCloseWindow:self];
-            }
-            return YES;
-        }
-        if (lower == 't' && !shift) {
-            [self newTab];
-            return YES;
-        }
-        if (shift && (keyCode == 33 || keyCode == 30)) {
-            if (keyCode == 33) {
-                [self selectPreviousTab];
-            } else {
-                [self selectNextTab];
-            }
-            return YES;
-        }
-        if (keyCode == 126) {
-            [self navigateToParent];
-            return YES;
-        }
-        if (keyCode == 51) {
-            if (shift) {
-                [self deleteSelectedItemsPermanently];
-            } else {
-                [self trashSelectedItems];
-            }
-            return YES;
-        }
-        if (lower == 'c' && !shift) {
-            [self copySelectedToClipboard];
-            return YES;
-        }
-        if (lower == 'x' && !shift) {
-            [self cutSelectedToClipboard];
-            return YES;
-        }
-        if (lower == 'v' && !shift) {
-            [self pasteFromClipboard];
-            return YES;
-        }
-        if (lower == 'r' && !shift) {
-            [self reload];
-            return YES;
-        }
-        if (lower == 'l' && !shift) {
-            [self focusPathField];
-            return YES;
-        }
-        if (lower == 'f' && !shift) {
-            [self focusFilterField];
-            return YES;
-        }
-        if (lower == 'f' && shift) {
-            [self requestSearch];
-            return YES;
-        }
-        if (lower == 'b' && shift) {
-            [self requestBatchRename];
-            return YES;
-        }
-        if (lower == 'd' && shift) {
-            [self toggleCompareWithOtherPane];
-            return YES;
-        }
-        if (lower == 'p' && shift) {
-            [self pinCurrentDirectory];
-            return YES;
-        }
-        if (lower == 'm' && shift) {
-            [self requestTransferPickerForMove:YES];
-            return YES;
-        }
-        if (lower == 'y' && shift) {
-            [self requestTransferPickerForMove:NO];
-            return YES;
-        }
-        if ((keyCode == 36 || keyCode == 76) && !shift) {
-            [self openInTerminal];
-            return YES;
-        }
-        if (lower == 'n' && shift) {
-            [self createFolder];
-            return YES;
-        }
-        if (lower == '.' && shift) {
-            [self toggleHiddenFiles];
-            return YES;
-        }
-        return NO;
-    }
-
-    if (control && !command) {
-        [self resetPendingPrefix];
-        if (lower == 'd') {
-            [self moveCursorBy:[self halfPageRows] clearMarks:NO];
-            return YES;
-        }
-        if (lower == 'u') {
-            [self moveCursorBy:-[self halfPageRows] clearMarks:NO];
-            return YES;
-        }
-        if (lower == 'h') {
-            if ([self.delegate respondsToSelector:@selector(paneDidRequestFocusLeftPane:)]) {
-                [self.delegate paneDidRequestFocusLeftPane:self];
-            }
-            return YES;
-        }
-        if (lower == 'l') {
-            if ([self.delegate respondsToSelector:@selector(paneDidRequestFocusRightPane:)]) {
-                [self.delegate paneDidRequestFocusRightPane:self];
-            }
-            return YES;
-        }
-        return NO;
-    }
-
-    if (command && control) {
-        return NO;
-    }
-
+    KeybindingsManager *bindings = KeybindingsManager.sharedManager;
+    NSString *action = nil;
     if (self.pendingPrefix.length > 0) {
         NSString *pending = self.pendingPrefix;
-        if (([pending isEqualToString:@"m"] || [pending isEqualToString:@"y"])
-            && !shift && lower >= '1' && lower <= '9') {
-            BOOL move = [pending isEqualToString:@"m"];
-            NSUInteger slot = (NSUInteger)(lower - '1');
-            [self resetPendingPrefix];
-            [self transferSelectionToPinnedSlot:slot move:move];
-            return YES;
-        }
-        if ([pending isEqualToString:@"g"]) {
-            if (!shift && lower >= '1' && lower <= '9') {
-                [self resetPendingPrefix];
-                [self navigateToPinnedSlot:(NSUInteger)(lower - '1')];
-                return YES;
-            }
-            if (!shift && lower == 'p') {
-                [self resetPendingPrefix];
-                [self pinCurrentDirectory];
-                return YES;
-            }
-            if (!shift && lower == 'm') {
-                [self resetPendingPrefix];
-                [self requestTransferPickerForMove:YES];
-                return YES;
-            }
-            if (!shift && lower == 'y') {
-                [self resetPendingPrefix];
-                [self requestTransferPickerForMove:NO];
-                return YES;
-            }
-            if (!shift && lower == 's') {
-                [self resetPendingPrefix];
-                [self calculateSelectedFolderSizes];
-                return YES;
-            }
-            if (shift && lower == 's') {
-                [self resetPendingPrefix];
-                [self calculateAllFolderSizes];
-                return YES;
-            }
-            if (!shift && lower == 'b') {
-                [self resetPendingPrefix];
-                [self requestBatchRename];
-                return YES;
-            }
-            if (!shift && lower == 'c') {
-                [self resetPendingPrefix];
-                [self toggleCompareWithOtherPane];
-                return YES;
-            }
-            if (!shift && lower == 't') {
-                [self resetPendingPrefix];
-                [self openInTerminal];
-                return YES;
-            }
-            if (!shift && lower == 'n') {
-                [self resetPendingPrefix];
-                [self newTab];
-                return YES;
-            }
-            if (!shift && lower == 'x') {
-                [self resetPendingPrefix];
-                [self closeCurrentTab];
-                return YES;
-            }
-        }
-        if (!shift && lower == 'g' && [pending isEqualToString:@"g"]) {
-            [self resetPendingPrefix];
-            [self moveCursorToRow:0 clearMarks:NO];
-            return YES;
-        }
-        if (!shift && lower == 'y' && [pending isEqualToString:@"y"]) {
-            [self resetPendingPrefix];
-            [self copySelectedToClipboard];
-            return YES;
-        }
-        if (!shift && lower == 'd' && [pending isEqualToString:@"d"]) {
-            [self resetPendingPrefix];
-            [self cutSelectedToClipboard];
-            return YES;
-        }
-        if (!shift && lower == 'w' && [pending isEqualToString:@"c"]) {
-            [self resetPendingPrefix];
-            [self renameCurrentItem];
-            return YES;
-        }
+        action = [bindings actionForKeyCode:keyCode modifiers:modifiers chordPrefix:pending];
         [self resetPendingPrefix];
-    }
-
-    /* Function keys and navigation keys. */
-    if (keyCode == 96) {
-        [self copySelectedToOtherPane];
-        return YES;
-    }
-    if (keyCode == 97) {
-        [self moveSelectedToOtherPane];
-        return YES;
-    }
-    if (keyCode == 98) {
-        [self createFolder];
-        return YES;
-    }
-    if (keyCode == 100) {
-        [self trashSelectedItems];
-        return YES;
-    }
-    if (keyCode == 120) {
-        [self renameCurrentItem];
-        return YES;
-    }
-    if (keyCode == 48 || raw == '\t') {
-        if ([self.delegate respondsToSelector:@selector(paneDidRequestSwitchPane:)]) {
-            [self.delegate paneDidRequestSwitchPane:self];
+        if (action != nil) {
+            return [self performKeybindingAction:action];
         }
-        return YES;
-    }
-    if (keyCode == 49 || raw == ' ') {
-        [self quickLookSelectedItem];
-        return YES;
-    }
-    if (keyCode == 36 || keyCode == 76 || raw == '\r' || raw == 3) {
-        [self openSelectedItem];
-        return YES;
-    }
-    if (keyCode == 51 || keyCode == 117 || raw == 0x7F) {
-        [self navigateToParent];
-        return YES;
-    }
-    if (keyCode == 126) {
-        [self moveCursorBy:-1 clearMarks:NO];
-        return YES;
-    }
-    if (keyCode == 125) {
-        [self moveCursorBy:1 clearMarks:NO];
-        return YES;
-    }
-    if (keyCode == 123) {
-        [self navigateToParent];
-        return YES;
-    }
-    if (keyCode == 124) {
-        [self openSelectedItem];
-        return YES;
-    }
-    if (!command && !control && raw == ']') {
-        [self selectNextTab];
-        return YES;
-    }
-    if (!command && !control && raw == '[') {
-        [self selectPreviousTab];
-        return YES;
-    }
-
-    if (shift) {
-        if (lower == 'g') {
-            [self moveCursorToRow:rowCount - 1 clearMarks:NO];
-            return YES;
+    } else {
+        action = [bindings actionForKeyCode:keyCode modifiers:modifiers chordPrefix:nil];
+        if (action != nil) {
+            return [self performKeybindingAction:action];
         }
-        if (lower == 'v') {
-            [self toggleMultiSelectionOrSelectAll];
-            return YES;
-        }
-        if (lower == 'y') {
-            [self copySelectedToOtherPane];
-            return YES;
-        }
-        if (lower == 'm') {
-            [self moveSelectedToOtherPane];
-            return YES;
-        }
-        if (lower == 'r') {
-            [self renameCurrentItem];
-            return YES;
-        }
-        if (lower == 'd') {
-            [self trashSelectedItems];
-            return YES;
-        }
-        if (lower == 'x') {
-            [self deleteSelectedItemsPermanently];
-            return YES;
-        }
-    }
-
-    if (raw == ':' || (keyCode == 41 && shift)) {
-        [self focusPathField];
-        return YES;
-    }
-    if (raw == '/') {
-        [self focusFilterField];
-        return YES;
-    }
-
-    if (!shift) {
-        if (lower == 'g' || lower == 'y' || lower == 'd' || lower == 'c' || lower == 'm') {
-            self.pendingPrefix = [NSString stringWithCharacters:&lower length:1];
+        NSString *prefix = [bindings chordPrefixForKeyCode:keyCode modifiers:modifiers];
+        if (prefix.length > 0) {
+            self.pendingPrefix = prefix;
             [self updateStatus];
             return YES;
         }
-        if (lower == 'j') {
-            [self moveCursorBy:1 clearMarks:NO];
-            return YES;
-        }
-        if (lower == 'k') {
-            [self moveCursorBy:-1 clearMarks:NO];
-            return YES;
-        }
-        if (lower == 'h') {
-            [self navigateToParent];
-            return YES;
-        }
-        if (lower == 'l') {
-            [self openSelectedItem];
-            return YES;
-        }
-        if (lower == 'v') {
-            [self toggleMarkAndAdvance];
-            return YES;
-        }
-        if (lower == 'p') {
-            [self pasteFromClipboard];
-            return YES;
-        }
-        if (lower == 'a') {
-            [self createFolder];
-            return YES;
-        }
-        if (lower == 'r') {
-            [self reload];
-            return YES;
-        }
-        if (raw == '.') {
-            [self toggleHiddenFiles];
-            return YES;
-        }
     }
 
+    /* Built-in navigation fallbacks. */
+    if (keyCode == HyklKeyCodeReturn || keyCode == HyklKeyCodeKeypadEnter) {
+        [self openSelectedItem];
+        return YES;
+    }
+    if (keyCode == HyklKeyCodeDelete || keyCode == HyklKeyCodeForwardDelete) {
+        [self navigateToParent];
+        return YES;
+    }
+    if (keyCode == HyklKeyCodeUp) {
+        [self moveCursorBy:-1 clearMarks:NO];
+        return YES;
+    }
+    if (keyCode == HyklKeyCodeDown) {
+        [self moveCursorBy:1 clearMarks:NO];
+        return YES;
+    }
+    if (keyCode == HyklKeyCodeLeft) {
+        [self navigateToParent];
+        return YES;
+    }
+    if (keyCode == HyklKeyCodeRight) {
+        [self openSelectedItem];
+        return YES;
+    }
     return NO;
 }
 

@@ -54,7 +54,6 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)moveSelectedToOtherPane;
 
 /* Power features (Stage 4A). */
-- (void)toggleCompareWithOtherPane;
 - (void)calculateSelectedFolderSizes;
 - (void)calculateAllFolderSizes;
 - (void)openInTerminal;

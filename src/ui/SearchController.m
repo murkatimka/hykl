@@ -473,11 +473,8 @@ static void SearchWalkCallback(const HyklSearchItem *item, void *ctx)
 - (void)searchFieldAction:(id)sender
 {
     (void)sender;
-    if (self.searchField.stringValue.length > 0) {
-        if (!self.searching) {
-            [self startSearch];
-        }
-        [self.panel makeFirstResponder:self.tableView];
+    if (self.searchField.stringValue.length > 0 && !self.searching) {
+        [self startSearch];
     }
 }
 
@@ -532,6 +529,18 @@ static void SearchWalkCallback(const HyklSearchItem *item, void *ctx)
     (void)textView;
     if (commandSelector == @selector(cancelOperation:)) {
         [self closePanel];
+        return YES;
+    }
+    if (commandSelector == @selector(insertNewline:)
+        || commandSelector == @selector(insertNewlineIgnoringFieldEditor:)) {
+        if (self.searchField.stringValue.length > 0 && !self.searching) {
+            [self startSearch];
+        }
+        [self.panel makeFirstResponder:self.tableView];
+        return YES;
+    }
+    if (commandSelector == @selector(moveDown:)) {
+        [self.panel makeFirstResponder:self.tableView];
         return YES;
     }
     return NO;

@@ -27,7 +27,8 @@ TEST_LDFLAGS := -mmacosx-version-min=$(MACOS_MIN)
 
 CORE_ALL_SRCS := $(sort $(wildcard src/core/*.c))
 CORE_SRCS     := $(filter-out src/core/bench_main.c,$(CORE_ALL_SRCS))
-# UI_SRCS includes ThemeManager.m via the wildcard for both architectures.
+# UI_SRCS includes KeybindingsManager.m, ShortcutsOverlayView.m and
+# ThemeManager.m via the wildcard for both architectures.
 UI_SRCS       := $(sort $(wildcard src/ui/*.m))
 
 TEST_OBJS := $(patsubst src/core/%.c,build/test/%.o,$(CORE_ALL_SRCS))
@@ -57,6 +58,8 @@ build/$(1)/ui/%.o: src/ui/%.m
 	$$(CC) -arch $(1) $$(OBJCFLAGS) $$(DEPFLAGS) -c $$< -o $$@
 
 build/$(1)/ui/ThemeManager.o: src/ui/ThemeManager.h
+build/$(1)/ui/KeybindingsManager.o: src/ui/KeybindingsManager.h
+build/$(1)/ui/ShortcutsOverlayView.o: src/ui/ShortcutsOverlayView.h src/ui/KeybindingsManager.h
 
 $$($(1)_BIN): $$($(1)_OBJS)
 	@mkdir -p $$(@D)

@@ -5,10 +5,12 @@
 
 #import "BatchRenameController.h"
 #import "HyklWindow.h"
+#import "KeybindingsManager.h"
 #import "PaneViewController.h"
 #import "PinnedBarView.h"
 #import "SearchController.h"
 #import "SettingsController.h"
+#import "ShortcutsOverlayView.h"
 #import "ThemeManager.h"
 #import "TransferPickerController.h"
 #import "vfs.h"
@@ -82,6 +84,8 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
 @property (nonatomic, copy) NSArray<NSURL *> *pendingOpenURLs;
 @property (nonatomic, copy) NSString *archiveCacheRoot;
 @property (nonatomic, strong, nullable) NSMenu *themeMenu;
+@property (nonatomic, strong, nullable) ShortcutsOverlayView *shortcutsOverlay;
+@property (nonatomic, strong, nullable) NSMutableDictionary<NSString *, NSMenuItem *> *actionMenuItems;
 @end
 
 @interface AppDelegate ()
@@ -96,7 +100,6 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
 - (void)moveToOtherPaneAction:(id)sender;
 - (void)searchAction:(id)sender;
 - (void)batchRenameAction:(id)sender;
-- (void)toggleCompareAction:(id)sender;
 - (void)calculateSelectedFolderSizeAction:(id)sender;
 - (void)calculateAllFolderSizesAction:(id)sender;
 - (void)openInTerminalAction:(id)sender;
@@ -122,6 +125,10 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
 - (void)updateThemeMenu;
 - (void)selectThemeAction:(NSMenuItem *)sender;
 - (void)cycleThemeAction:(id)sender;
+- (void)registerMenuItem:(NSMenuItem *)item forAction:(NSString *)action;
+- (void)syncMenuKeyEquivalents;
+- (void)keybindingsDidChange:(NSNotification *)notification;
+- (void)toggleShortcutsOverlay;
 - (NSEvent *)handleMonitoredKeyDown:(NSEvent *)event;
 @end
 
@@ -205,6 +212,10 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(themeDidChange:)
                                                  name:HyklThemeDidChangeNotification
+                                               object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(keybindingsDidChange:)
+                                                 name:HyklKeybindingsDidChangeNotification
                                                object:nil];
     BOOL onlyThemeLinks = self.pendingOpenURLs.count > 0;
     for (NSURL *url in self.pendingOpenURLs) {
@@ -506,6 +517,9 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
 - (NSEvent *)handleMonitoredKeyDown:(NSEvent *)event
 {
     NSEventModifierFlags modifiers = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    if (self.settingsController.isPresented && self.settingsController.isRecordingShortcut) {
+        return event;
+    }
     if (self.settingsController.isPresented) {
         BOOL command = (modifiers & NSEventModifierFlagCommand) != 0;
         BOOL option = (modifiers & NSEventModifierFlagOption) != 0;
@@ -520,14 +534,44 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
                 return nil;
             }
         }
+        return event;
     }
-    if (event.window == self.window
-        && (modifiers & NSEventModifierFlagCommand) != 0
-        && (modifiers & (NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption)) == 0) {
-        static const unsigned short digitKeyCodes[9] = { 18, 19, 20, 21, 23, 22, 26, 28, 25 };
-        for (NSUInteger slot = 0; slot < 9; slot++) {
-            if (event.keyCode == digitKeyCodes[slot]) {
-                [self.activePane navigateToPinnedSlot:slot];
+    if (self.shortcutsOverlay.isPresented) {
+        BOOL command = (modifiers & NSEventModifierFlagCommand) != 0;
+        BOOL option = (modifiers & NSEventModifierFlagOption) != 0;
+        BOOL control = (modifiers & NSEventModifierFlagControl) != 0;
+        if (option) {
+            return event;
+        }
+        if (event.keyCode == 53 && !command && !control) {
+            [self.shortcutsOverlay dismissOverlay];
+            return nil;
+        }
+        if (command && !control && event.keyCode == 13) {
+            [self.shortcutsOverlay dismissOverlay];
+            return nil;
+        }
+        NSString *action = [KeybindingsManager.sharedManager
+            actionForKeyCode:event.keyCode modifiers:modifiers chordPrefix:nil];
+        if ([action isEqualToString:HyklActionShortcutsHelp]) {
+            [self.shortcutsOverlay dismissOverlay];
+            return nil;
+        }
+        return event;
+    }
+    if ((modifiers & NSEventModifierFlagOption) == 0) {
+        NSString *action = [KeybindingsManager.sharedManager
+            actionForKeyCode:event.keyCode modifiers:modifiers chordPrefix:nil];
+        if ([action isEqualToString:HyklActionShortcutsHelp]) {
+            [self toggleShortcutsOverlay];
+            return nil;
+        }
+        if (event.window == self.window
+            && [action hasPrefix:HyklActionPinnedSlotPrefix]) {
+            NSString *suffix = [action substringFromIndex:HyklActionPinnedSlotPrefix.length];
+            NSInteger slot = suffix.integerValue;
+            if (slot >= 1 && slot <= 9) {
+                [self.activePane navigateToPinnedSlot:(NSUInteger)(slot - 1)];
                 return nil;
             }
         }
@@ -612,6 +656,10 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
 
 - (void)closeWindowAction:(id)sender
 {
+    if (self.shortcutsOverlay.isPresented) {
+        [self.shortcutsOverlay dismissOverlay];
+        return;
+    }
     if (self.settingsController.isPresented) {
         [self.settingsController dismissSettings];
         return;
@@ -631,6 +679,10 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
 
 - (void)closeTabOrWindowAction:(id)sender
 {
+    if (self.shortcutsOverlay.isPresented) {
+        [self.shortcutsOverlay dismissOverlay];
+        return;
+    }
     if (self.settingsController.isPresented) {
         [self.settingsController dismissSettings];
         return;
@@ -780,7 +832,27 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
         [self.settingsController dismissSettings];
         return;
     }
+    if (self.shortcutsOverlay.isPresented) {
+        [self.shortcutsOverlay dismissOverlay];
+    }
     [self showSettingsPanel];
+}
+
+- (void)toggleShortcutsOverlay
+{
+    if (self.window == nil) {
+        return;
+    }
+    if (self.shortcutsOverlay == nil) {
+        ShortcutsOverlayView *overlay =
+            [[ShortcutsOverlayView alloc] initWithHostView:self.window.contentView];
+        __weak AppDelegate *weakSelf = self;
+        overlay.onDismiss = ^{
+            [weakSelf.activePane focusTable];
+        };
+        self.shortcutsOverlay = overlay;
+    }
+    [self.shortcutsOverlay toggleOverlay];
 }
 
 - (NSString *)normalizedTransferPath:(NSString *)path
@@ -893,6 +965,42 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
     [self.splitView setNeedsDisplay:YES];
 }
 
+- (void)registerMenuItem:(NSMenuItem *)item forAction:(NSString *)action
+{
+    if (item == nil || action.length == 0) {
+        return;
+    }
+    if (self.actionMenuItems == nil) {
+        self.actionMenuItems = [NSMutableDictionary dictionary];
+    }
+    self.actionMenuItems[action] = item;
+}
+
+- (void)syncMenuKeyEquivalents
+{
+    KeybindingsManager *manager = KeybindingsManager.sharedManager;
+    for (NSString *action in self.actionMenuItems) {
+        NSMenuItem *item = self.actionMenuItems[action];
+        HyklKeyBinding *binding = [manager menuBindingForAction:action];
+        NSString *keyEquivalent = binding != nil
+            ? [KeybindingsManager menuKeyEquivalentForKeyCode:binding.keyCode] : @"";
+        if (binding == nil || keyEquivalent.length == 0) {
+            item.keyEquivalent = @"";
+            item.keyEquivalentModifierMask = 0;
+            continue;
+        }
+        item.keyEquivalent = keyEquivalent;
+        item.keyEquivalentModifierMask =
+            [KeybindingsManager normalizedModifiers:binding.modifiers];
+    }
+}
+
+- (void)keybindingsDidChange:(NSNotification *)notification
+{
+    (void)notification;
+    [self syncMenuKeyEquivalents];
+}
+
 - (void)updateThemeMenu
 {
     NSString *current = ThemeManager.sharedManager.currentTheme.identifier;
@@ -945,12 +1053,6 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
 {
     (void)sender;
     [self showBatchRenamePanel];
-}
-
-- (void)toggleCompareAction:(id)sender
-{
-    (void)sender;
-    [self.activePane toggleCompareWithOtherPane];
 }
 
 - (void)calculateSelectedFolderSizeAction:(id)sender
@@ -1006,6 +1108,7 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
 
 - (void)buildMainMenu
 {
+    self.actionMenuItems = [NSMutableDictionary dictionary];
     NSMenu *mainMenu = [[NSMenu alloc] initWithTitle:@"Main Menu"];
 
     NSMenuItem *appMenuItem = [[NSMenuItem alloc] initWithTitle:@"Hykl"
@@ -1019,6 +1122,7 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
     settingsItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     settingsItem.target = self;
     [appMenu addItem:settingsItem];
+    [self registerMenuItem:settingsItem forAction:HyklActionSettings];
     [appMenu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"Quit Hykl"
                                                      action:@selector(terminate:)
@@ -1026,6 +1130,7 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
     quitItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     quitItem.target = NSApp;
     [appMenu addItem:quitItem];
+    [self registerMenuItem:quitItem forAction:HyklActionQuit];
     appMenuItem.submenu = appMenu;
 
     NSMenuItem *fileMenuItem = [[NSMenuItem alloc] initWithTitle:@"File"
@@ -1039,12 +1144,14 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
     newTabItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     newTabItem.target = self;
     [fileMenu addItem:newTabItem];
+    [self registerMenuItem:newTabItem forAction:HyklActionNewTab];
     NSMenuItem *closeItem = [[NSMenuItem alloc] initWithTitle:@"Close Tab / Window"
                                                        action:@selector(closeTabOrWindowAction:)
                                                 keyEquivalent:@"w"];
     closeItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     closeItem.target = self;
     [fileMenu addItem:closeItem];
+    [self registerMenuItem:closeItem forAction:HyklActionCloseTab];
     [fileMenu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *newFolderItem = [[NSMenuItem alloc] initWithTitle:@"New Folder"
                                                            action:@selector(createFolderAction:)
@@ -1052,32 +1159,38 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
     newFolderItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     newFolderItem.target = self;
     [fileMenu addItem:newFolderItem];
+    [self registerMenuItem:newFolderItem forAction:HyklActionCreateFolder];
     NSMenuItem *renameItem = [[NSMenuItem alloc] initWithTitle:@"Rename"
                                                         action:@selector(renameAction:)
                                                  keyEquivalent:@""];
     renameItem.target = self;
     [fileMenu addItem:renameItem];
+    [self registerMenuItem:renameItem forAction:HyklActionRename];
     NSMenuItem *trashItem = [[NSMenuItem alloc] initWithTitle:@"Move to Trash"
                                                        action:@selector(trashAction:)
                                                 keyEquivalent:@""];
     trashItem.target = self;
     [fileMenu addItem:trashItem];
+    [self registerMenuItem:trashItem forAction:HyklActionTrash];
     NSMenuItem *deleteItem = [[NSMenuItem alloc] initWithTitle:@"Delete Permanently…"
                                                         action:@selector(deletePermanentlyAction:)
                                                  keyEquivalent:@""];
     deleteItem.target = self;
     [fileMenu addItem:deleteItem];
+    [self registerMenuItem:deleteItem forAction:HyklActionDeletePermanently];
     [fileMenu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *copyOtherItem = [[NSMenuItem alloc] initWithTitle:@"Copy to Other Pane"
                                                            action:@selector(copyToOtherPaneAction:)
                                                     keyEquivalent:@""];
     copyOtherItem.target = self;
     [fileMenu addItem:copyOtherItem];
+    [self registerMenuItem:copyOtherItem forAction:HyklActionCopyToOtherPane];
     NSMenuItem *moveOtherItem = [[NSMenuItem alloc] initWithTitle:@"Move to Other Pane"
                                                            action:@selector(moveToOtherPaneAction:)
                                                     keyEquivalent:@""];
     moveOtherItem.target = self;
     [fileMenu addItem:moveOtherItem];
+    [self registerMenuItem:moveOtherItem forAction:HyklActionMoveToOtherPane];
     fileMenuItem.submenu = fileMenu;
 
     NSMenuItem *editMenuItem = [[NSMenuItem alloc] initWithTitle:@"Edit"
@@ -1102,16 +1215,19 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
                                               keyEquivalent:@"x"];
     cutItem.target = nil;
     [editMenu addItem:cutItem];
+    [self registerMenuItem:cutItem forAction:HyklActionCut];
     NSMenuItem *copyItem = [[NSMenuItem alloc] initWithTitle:@"Copy"
                                                       action:@selector(copy:)
                                                keyEquivalent:@"c"];
     copyItem.target = nil;
     [editMenu addItem:copyItem];
+    [self registerMenuItem:copyItem forAction:HyklActionCopy];
     NSMenuItem *pasteItem = [[NSMenuItem alloc] initWithTitle:@"Paste"
                                                        action:@selector(paste:)
                                                 keyEquivalent:@"v"];
     pasteItem.target = nil;
     [editMenu addItem:pasteItem];
+    [self registerMenuItem:pasteItem forAction:HyklActionPaste];
     NSMenuItem *selectAllItem = [[NSMenuItem alloc] initWithTitle:@"Select All"
                                                            action:@selector(selectAll:)
                                                     keyEquivalent:@"a"];
@@ -1130,12 +1246,14 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
     hiddenItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     hiddenItem.target = self;
     [viewMenu addItem:hiddenItem];
+    [self registerMenuItem:hiddenItem forAction:HyklActionToggleHidden];
     NSMenuItem *reloadItem = [[NSMenuItem alloc] initWithTitle:@"Reload"
                                                         action:@selector(reloadActivePaneAction:)
                                                  keyEquivalent:@"r"];
     reloadItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     reloadItem.target = self;
     [viewMenu addItem:reloadItem];
+    [self registerMenuItem:reloadItem forAction:HyklActionReload];
     [viewMenu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *pathItem = [[NSMenuItem alloc] initWithTitle:@"Focus Path Field"
                                                       action:@selector(focusPathFieldAction:)
@@ -1143,37 +1261,36 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
     pathItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     pathItem.target = self;
     [viewMenu addItem:pathItem];
+    [self registerMenuItem:pathItem forAction:HyklActionFocusPathField];
     NSMenuItem *filterItem = [[NSMenuItem alloc] initWithTitle:@"Focus Filter Field"
                                                         action:@selector(focusFilterFieldAction:)
                                                  keyEquivalent:@"f"];
     filterItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     filterItem.target = self;
     [viewMenu addItem:filterItem];
+    [self registerMenuItem:filterItem forAction:HyklActionFocusFilterField];
     [viewMenu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *quickLookItem = [[NSMenuItem alloc] initWithTitle:@"Quick Look"
                                                            action:@selector(toggleQuickLookAction:)
                                                     keyEquivalent:@""];
     quickLookItem.target = self;
     [viewMenu addItem:quickLookItem];
+    [self registerMenuItem:quickLookItem forAction:HyklActionQuickLook];
     [viewMenu addItem:[NSMenuItem separatorItem]];
-    NSMenuItem *compareItem = [[NSMenuItem alloc] initWithTitle:@"Compare Panes"
-                                                         action:@selector(toggleCompareAction:)
-                                                  keyEquivalent:@"d"];
-    compareItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
-    compareItem.target = self;
-    [viewMenu addItem:compareItem];
     NSMenuItem *nextTabItem = [[NSMenuItem alloc] initWithTitle:@"Next Tab"
                                                          action:@selector(nextTabAction:)
                                                   keyEquivalent:@"]"];
     nextTabItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     nextTabItem.target = self;
     [viewMenu addItem:nextTabItem];
+    [self registerMenuItem:nextTabItem forAction:HyklActionNextTab];
     NSMenuItem *previousTabItem = [[NSMenuItem alloc] initWithTitle:@"Previous Tab"
                                                             action:@selector(previousTabAction:)
                                                      keyEquivalent:@"["];
     previousTabItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     previousTabItem.target = self;
     [viewMenu addItem:previousTabItem];
+    [self registerMenuItem:previousTabItem forAction:HyklActionPreviousTab];
     [viewMenu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *themeMenuItem = [[NSMenuItem alloc] initWithTitle:@"Theme"
                                                            action:nil
@@ -1194,6 +1311,7 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
     cycleThemeItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     cycleThemeItem.target = self;
     [themeMenu addItem:cycleThemeItem];
+    [self registerMenuItem:cycleThemeItem forAction:HyklActionCycleTheme];
     themeMenuItem.submenu = themeMenu;
     [viewMenu addItem:themeMenuItem];
     self.themeMenu = themeMenu;
@@ -1212,6 +1330,7 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
     parentItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     parentItem.target = self;
     [goMenu addItem:parentItem];
+    [self registerMenuItem:parentItem forAction:HyklActionParentDirectory];
     goMenuItem.submenu = goMenu;
 
     NSMenuItem *toolsMenuItem = [[NSMenuItem alloc] initWithTitle:@"Tools"
@@ -1225,12 +1344,14 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
     searchItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     searchItem.target = self;
     [toolsMenu addItem:searchItem];
+    [self registerMenuItem:searchItem forAction:HyklActionSearch];
     NSMenuItem *batchItem = [[NSMenuItem alloc] initWithTitle:@"Batch Rename…"
                                                        action:@selector(batchRenameAction:)
                                                 keyEquivalent:@"b"];
     batchItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     batchItem.target = self;
     [toolsMenu addItem:batchItem];
+    [self registerMenuItem:batchItem forAction:HyklActionBatchRename];
     [toolsMenu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *selectedSizeItem = [[NSMenuItem alloc] initWithTitle:@"Calculate Selected Folder Size"
                                                               action:@selector(calculateSelectedFolderSizeAction:)
@@ -1249,8 +1370,10 @@ static BOOL HyklURLIsThemeLink(NSURL *url)
     terminalItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     terminalItem.target = self;
     [toolsMenu addItem:terminalItem];
+    [self registerMenuItem:terminalItem forAction:HyklActionOpenInTerminal];
     toolsMenuItem.submenu = toolsMenu;
 
+    [self syncMenuKeyEquivalents];
     NSApp.mainMenu = mainMenu;
 }
 

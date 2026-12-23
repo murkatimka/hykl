@@ -16,6 +16,8 @@
 @property (nonatomic, strong) NSTextField *findField;
 @property (nonatomic, strong) NSTextField *replaceLabel;
 @property (nonatomic, strong) NSTextField *replaceField;
+@property (nonatomic, strong) NSView *replaceContainer;
+@property (nonatomic, strong) NSMutableArray<NSView *> *inputContainers;
 @property (nonatomic, strong) NSTextField *startLabel;
 @property (nonatomic, strong) NSTextField *startField;
 @property (nonatomic, strong) NSTextField *padLabel;
@@ -38,6 +40,7 @@
 @property (nonatomic, assign) HyklOpControl *applyControl;
 @property (nonatomic, assign) BOOL applyControlInitialized;
 @property (nonatomic, strong) dispatch_queue_t applyQueue;
+- (NSView *)inputContainerForField:(NSTextField *)field;
 - (void)buildPanel;
 - (void)updateFieldAppearance;
 - (void)updateControlsEnabled;
@@ -57,6 +60,7 @@
         _oldNames = @[];
         _renamedNames = [NSMutableArray array];
         _statuses = [NSMutableArray array];
+        _inputContainers = [NSMutableArray array];
         _directory = @"";
         _applyQueue = dispatch_queue_create("com.hykl.batchrename.apply", DISPATCH_QUEUE_SERIAL);
         [[NSNotificationCenter defaultCenter] addObserver:self
@@ -74,6 +78,21 @@
     if (self.applyControlInitialized && self.applyControl != NULL) {
         hykl_op_control_cancel(self.applyControl);
     }
+}
+
+- (NSView *)inputContainerForField:(NSTextField *)field
+{
+    NSView *container = [[NSView alloc] initWithFrame:NSZeroRect];
+    container.translatesAutoresizingMaskIntoConstraints = NO;
+    container.wantsLayer = YES;
+    [container addSubview:field];
+    [NSLayoutConstraint activateConstraints:@[
+        [field.leadingAnchor constraintEqualToAnchor:container.leadingAnchor constant:8.0],
+        [field.trailingAnchor constraintEqualToAnchor:container.trailingAnchor constant:-8.0],
+        [field.centerYAnchor constraintEqualToAnchor:container.centerYAnchor],
+    ]];
+    [self.inputContainers addObject:container];
+    return container;
 }
 
 - (void)buildPanel
@@ -117,10 +136,17 @@
     findField.translatesAutoresizingMaskIntoConstraints = NO;
     findField.editable = YES;
     findField.selectable = YES;
-    findField.bezeled = YES;
-    findField.drawsBackground = YES;
+    findField.bordered = NO;
+    findField.bezeled = NO;
+    findField.drawsBackground = NO;
+    findField.backgroundColor = NSColor.clearColor;
+    findField.focusRingType = NSFocusRingTypeNone;
     findField.usesSingleLineMode = YES;
-    findField.font = [NSFont systemFontOfSize:13.0];
+    findField.cell.wraps = NO;
+    findField.cell.scrollable = YES;
+    findField.lineBreakMode = NSLineBreakByTruncatingTail;
+    findField.font = [ThemeManager uiFont];
+    findField.alignment = NSTextAlignmentLeft;
     findField.delegate = self;
     findField.placeholderString = @"Text to find";
 
@@ -132,10 +158,17 @@
     replaceField.translatesAutoresizingMaskIntoConstraints = NO;
     replaceField.editable = YES;
     replaceField.selectable = YES;
-    replaceField.bezeled = YES;
-    replaceField.drawsBackground = YES;
+    replaceField.bordered = NO;
+    replaceField.bezeled = NO;
+    replaceField.drawsBackground = NO;
+    replaceField.backgroundColor = NSColor.clearColor;
+    replaceField.focusRingType = NSFocusRingTypeNone;
     replaceField.usesSingleLineMode = YES;
-    replaceField.font = [NSFont systemFontOfSize:13.0];
+    replaceField.cell.wraps = NO;
+    replaceField.cell.scrollable = YES;
+    replaceField.lineBreakMode = NSLineBreakByTruncatingTail;
+    replaceField.font = [ThemeManager uiFont];
+    replaceField.alignment = NSTextAlignmentLeft;
     replaceField.delegate = self;
     replaceField.placeholderString = @"Replacement";
 
@@ -147,13 +180,19 @@
     startField.translatesAutoresizingMaskIntoConstraints = NO;
     startField.editable = YES;
     startField.selectable = YES;
-    startField.bezeled = YES;
-    startField.drawsBackground = YES;
+    startField.bordered = NO;
+    startField.bezeled = NO;
+    startField.drawsBackground = NO;
+    startField.backgroundColor = NSColor.clearColor;
+    startField.focusRingType = NSFocusRingTypeNone;
     startField.usesSingleLineMode = YES;
-    startField.font = [NSFont systemFontOfSize:13.0];
+    startField.cell.wraps = NO;
+    startField.cell.scrollable = YES;
+    startField.lineBreakMode = NSLineBreakByTruncatingTail;
+    startField.font = [ThemeManager uiFont];
     startField.delegate = self;
     startField.stringValue = @"1";
-    startField.alignment = NSTextAlignmentRight;
+    startField.alignment = NSTextAlignmentCenter;
 
     NSTextField *padLabel = [NSTextField labelWithString:@"Pad:"];
     padLabel.translatesAutoresizingMaskIntoConstraints = NO;
@@ -163,13 +202,19 @@
     padField.translatesAutoresizingMaskIntoConstraints = NO;
     padField.editable = YES;
     padField.selectable = YES;
-    padField.bezeled = YES;
-    padField.drawsBackground = YES;
+    padField.bordered = NO;
+    padField.bezeled = NO;
+    padField.drawsBackground = NO;
+    padField.backgroundColor = NSColor.clearColor;
+    padField.focusRingType = NSFocusRingTypeNone;
     padField.usesSingleLineMode = YES;
-    padField.font = [NSFont systemFontOfSize:13.0];
+    padField.cell.wraps = NO;
+    padField.cell.scrollable = YES;
+    padField.lineBreakMode = NSLineBreakByTruncatingTail;
+    padField.font = [ThemeManager uiFont];
     padField.delegate = self;
     padField.stringValue = @"0";
-    padField.alignment = NSTextAlignmentRight;
+    padField.alignment = NSTextAlignmentCenter;
 
     NSTextField *caseLabel = [NSTextField labelWithString:@"Case:"];
     caseLabel.translatesAutoresizingMaskIntoConstraints = NO;
@@ -238,17 +283,22 @@
     closeButton.bezelStyle = NSBezelStyleRounded;
     closeButton.keyEquivalent = @"\033";
 
+    NSView *findContainer = [self inputContainerForField:findField];
+    NSView *replaceContainer = [self inputContainerForField:replaceField];
+    NSView *startContainer = [self inputContainerForField:startField];
+    NSView *padContainer = [self inputContainerForField:padField];
+
     [content addSubview:modePopup];
     [content addSubview:caseLabel];
     [content addSubview:casePopup];
     [content addSubview:findLabel];
-    [content addSubview:findField];
+    [content addSubview:findContainer];
     [content addSubview:replaceLabel];
-    [content addSubview:replaceField];
+    [content addSubview:replaceContainer];
     [content addSubview:startLabel];
-    [content addSubview:startField];
+    [content addSubview:startContainer];
     [content addSubview:padLabel];
-    [content addSubview:padField];
+    [content addSubview:padContainer];
     [content addSubview:hintLabel];
     [content addSubview:scrollView];
     [content addSubview:statusLabel];
@@ -268,43 +318,43 @@
         [caseLabel.trailingAnchor constraintEqualToAnchor:casePopup.leadingAnchor constant:-6.0],
         [caseLabel.widthAnchor constraintEqualToConstant:44.0],
 
-        [findLabel.topAnchor constraintEqualToAnchor:modePopup.bottomAnchor constant:12.0],
+        [findContainer.topAnchor constraintEqualToAnchor:modePopup.bottomAnchor constant:12.0],
+        [findContainer.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:88.0],
+        [findContainer.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-12.0],
+        [findContainer.heightAnchor constraintEqualToConstant:26.0],
+        [findLabel.centerYAnchor constraintEqualToAnchor:findContainer.centerYAnchor],
         [findLabel.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:12.0],
         [findLabel.widthAnchor constraintEqualToConstant:70.0],
-        [findField.centerYAnchor constraintEqualToAnchor:findLabel.centerYAnchor],
-        [findField.leadingAnchor constraintEqualToAnchor:findLabel.trailingAnchor constant:6.0],
-        [findField.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-12.0],
-        [findField.heightAnchor constraintEqualToConstant:24.0],
 
-        [replaceLabel.topAnchor constraintEqualToAnchor:findField.bottomAnchor constant:10.0],
+        [replaceContainer.topAnchor constraintEqualToAnchor:findContainer.bottomAnchor constant:10.0],
+        [replaceContainer.leadingAnchor constraintEqualToAnchor:findContainer.leadingAnchor],
+        [replaceContainer.trailingAnchor constraintEqualToAnchor:findContainer.trailingAnchor],
+        [replaceContainer.heightAnchor constraintEqualToConstant:26.0],
+        [replaceLabel.centerYAnchor constraintEqualToAnchor:replaceContainer.centerYAnchor],
         [replaceLabel.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:12.0],
         [replaceLabel.widthAnchor constraintEqualToConstant:70.0],
-        [replaceField.centerYAnchor constraintEqualToAnchor:replaceLabel.centerYAnchor],
-        [replaceField.leadingAnchor constraintEqualToAnchor:findField.leadingAnchor],
-        [replaceField.trailingAnchor constraintEqualToAnchor:findField.trailingAnchor],
-        [replaceField.heightAnchor constraintEqualToConstant:24.0],
 
-        [startLabel.topAnchor constraintEqualToAnchor:replaceField.bottomAnchor constant:12.0],
+        [startContainer.topAnchor constraintEqualToAnchor:replaceContainer.bottomAnchor constant:12.0],
+        [startContainer.leadingAnchor constraintEqualToAnchor:findContainer.leadingAnchor],
+        [startContainer.widthAnchor constraintEqualToConstant:54.0],
+        [startContainer.heightAnchor constraintEqualToConstant:26.0],
+        [startLabel.centerYAnchor constraintEqualToAnchor:startContainer.centerYAnchor],
         [startLabel.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:12.0],
         [startLabel.widthAnchor constraintEqualToConstant:70.0],
-        [startField.centerYAnchor constraintEqualToAnchor:startLabel.centerYAnchor],
-        [startField.leadingAnchor constraintEqualToAnchor:findField.leadingAnchor],
-        [startField.widthAnchor constraintEqualToConstant:54.0],
-        [startField.heightAnchor constraintEqualToConstant:24.0],
 
-        [padLabel.centerYAnchor constraintEqualToAnchor:startField.centerYAnchor],
-        [padLabel.leadingAnchor constraintEqualToAnchor:startField.trailingAnchor constant:16.0],
+        [padLabel.centerYAnchor constraintEqualToAnchor:startContainer.centerYAnchor],
+        [padLabel.leadingAnchor constraintEqualToAnchor:startContainer.trailingAnchor constant:16.0],
         [padLabel.widthAnchor constraintEqualToConstant:36.0],
-        [padField.centerYAnchor constraintEqualToAnchor:startField.centerYAnchor],
-        [padField.leadingAnchor constraintEqualToAnchor:padLabel.trailingAnchor constant:6.0],
-        [padField.widthAnchor constraintEqualToConstant:54.0],
-        [padField.heightAnchor constraintEqualToConstant:24.0],
+        [padContainer.centerYAnchor constraintEqualToAnchor:startContainer.centerYAnchor],
+        [padContainer.leadingAnchor constraintEqualToAnchor:padLabel.trailingAnchor constant:6.0],
+        [padContainer.widthAnchor constraintEqualToConstant:54.0],
+        [padContainer.heightAnchor constraintEqualToConstant:26.0],
 
-        [hintLabel.centerYAnchor constraintEqualToAnchor:startField.centerYAnchor],
-        [hintLabel.leadingAnchor constraintEqualToAnchor:padField.trailingAnchor constant:16.0],
+        [hintLabel.centerYAnchor constraintEqualToAnchor:startContainer.centerYAnchor],
+        [hintLabel.leadingAnchor constraintEqualToAnchor:padContainer.trailingAnchor constant:16.0],
         [hintLabel.trailingAnchor constraintLessThanOrEqualToAnchor:content.trailingAnchor constant:-12.0],
 
-        [scrollView.topAnchor constraintEqualToAnchor:startField.bottomAnchor constant:12.0],
+        [scrollView.topAnchor constraintEqualToAnchor:startContainer.bottomAnchor constant:12.0],
         [scrollView.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:12.0],
         [scrollView.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-12.0],
         [scrollView.bottomAnchor constraintEqualToAnchor:statusLabel.topAnchor constant:-8.0],
@@ -329,6 +379,7 @@
     self.findField = findField;
     self.replaceLabel = replaceLabel;
     self.replaceField = replaceField;
+    self.replaceContainer = replaceContainer;
     self.startLabel = startLabel;
     self.startField = startField;
     self.padLabel = padLabel;
@@ -373,15 +424,20 @@
     ];
     for (NSTextField *field in fields) {
         field.font = uiFont;
+        field.bordered = NO;
         field.bezeled = NO;
-        field.drawsBackground = YES;
-        field.backgroundColor = theme.filterInputBg;
+        field.drawsBackground = NO;
+        field.backgroundColor = NSColor.clearColor;
         field.textColor = theme.textPrimary;
         field.focusRingType = NSFocusRingTypeNone;
-        field.wantsLayer = YES;
-        field.layer.borderColor = theme.hairline.CGColor;
-        field.layer.borderWidth = 1.0;
-        field.layer.cornerRadius = 3.0;
+    }
+    CGFloat radius = ThemeManager.sharedManager.cornerRadius;
+    for (NSView *container in self.inputContainers) {
+        container.wantsLayer = YES;
+        container.layer.backgroundColor = theme.filterInputBg.CGColor;
+        container.layer.borderColor = theme.hairline.CGColor;
+        container.layer.borderWidth = 1.0;
+        container.layer.cornerRadius = radius;
     }
     self.modePopup.font = smallFont;
     self.modePopup.contentTintColor = theme.textPrimary;
@@ -513,6 +569,7 @@
         self.replaceField.placeholderString = @"Replacement";
         self.replaceLabel.hidden = NO;
         self.replaceField.hidden = NO;
+        self.replaceContainer.hidden = NO;
     } else if (mode == HYKL_BATCH_MODE_REGEX) {
         self.findLabel.stringValue = @"Pattern:";
         self.findField.placeholderString = @"POSIX ERE pattern";
@@ -520,11 +577,13 @@
         self.replaceField.placeholderString = @"Replacement (&, \\1)";
         self.replaceLabel.hidden = NO;
         self.replaceField.hidden = NO;
+        self.replaceContainer.hidden = NO;
     } else {
         self.findLabel.stringValue = @"Template:";
         self.findField.placeholderString = @"{name}_{n:03d}.{ext}";
         self.replaceLabel.hidden = YES;
         self.replaceField.hidden = YES;
+        self.replaceContainer.hidden = YES;
     }
 }
 

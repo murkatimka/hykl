@@ -21,6 +21,7 @@ extern char **environ;
 #define ARCHIVE_TOOL "/usr/bin/bsdtar"
 #define ARCHIVE_INITIAL_ENTRIES 128u
 #define ARCHIVE_INITIAL_ARENA 8192u
+#define HYKL_ARCHIVE_MAX_ENTRIES 50000u
 
 static unsigned char ascii_lower(unsigned char c)
 {
@@ -123,6 +124,9 @@ static int index_add(HyklArchiveIndex *index, const char *path, size_t length,
 {
     if (length == 0 || length > UINT32_MAX) {
         return length == 0 ? 0 : -ENAMETOOLONG;
+    }
+    if (index->count >= HYKL_ARCHIVE_MAX_ENTRIES) {
+        return -EFBIG;
     }
     int rc = archive_entries_reserve(index, index->count + 1u);
     if (rc != 0) {
@@ -299,11 +303,16 @@ static bool parse_u64(const char *text, uint64_t *value_out)
 static int month_number(const char *month)
 {
     static const char *const months[] = {
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+        "jan", "feb", "mar", "apr", "may", "jun",
+        "jul", "aug", "sep", "oct", "nov", "dec"
     };
+    if (month == NULL || strlen(month) != 3) {
+        return -1;
+    }
     for (int i = 0; i < 12; i++) {
-        if (strncmp(month, months[i], 3) == 0) {
+        if (ascii_lower((unsigned char)month[0]) == (unsigned char)months[i][0]
+            && ascii_lower((unsigned char)month[1]) == (unsigned char)months[i][1]
+            && ascii_lower((unsigned char)month[2]) == (unsigned char)months[i][2]) {
             return i;
         }
     }
@@ -331,9 +340,19 @@ static int64_t parse_listing_time(const char *month, const char *day_text, const
     } else {
         unsigned hour = 0;
         unsigned minute = 0;
-        char tail = '\0';
-        if (sscanf(clock_or_year, "%u:%u%c", &hour, &minute, &tail) != 2
+        int consumed = 0;
+        if (sscanf(clock_or_year, "%u:%u%n", &hour, &minute, &consumed) != 2
             || hour > 23 || minute > 59) {
+            return 0;
+        }
+        if (clock_or_year[consumed] == ':') {
+            unsigned second = 0;
+            int consumed2 = 0;
+            if (sscanf(clock_or_year + consumed + 1, "%u%n", &second, &consumed2) != 1
+                || second > 59 || clock_or_year[consumed + 1 + consumed2] != '\0') {
+                return 0;
+            }
+        } else if (clock_or_year[consumed] != '\0') {
             return 0;
         }
         time_t now = time(NULL);
@@ -360,22 +379,56 @@ static int64_t parse_listing_time(const char *month, const char *day_text, const
 
 static int parse_listing_line(HyklArchiveIndex *index, char *line)
 {
-    char *tokens[8];
+    char *fields[16];
+    size_t field_count = 0;
+    size_t month_index = SIZE_MAX;
     char *cursor = line;
-    for (size_t i = 0; i < 8; i++) {
+    for (;;) {
         while (*cursor == ' ' || *cursor == '\t') {
             cursor++;
         }
         if (*cursor == '\0' || *cursor == '\n' || *cursor == '\r') {
+            break;
+        }
+        if (field_count >= sizeof(fields) / sizeof(fields[0])) {
             return 0;
         }
-        tokens[i] = cursor;
-        while (*cursor != '\0' && *cursor != ' ' && *cursor != '\t' && *cursor != '\n' && *cursor != '\r') {
+        char *start = cursor;
+        fields[field_count++] = start;
+        while (*cursor != '\0' && *cursor != ' ' && *cursor != '\t'
+               && *cursor != '\n' && *cursor != '\r') {
             cursor++;
         }
         if (*cursor != '\0') {
             *cursor++ = '\0';
         }
+        if (field_count >= 5 && month_number(start) >= 0) {
+            month_index = field_count - 1;
+            for (size_t extra = 0; extra < 2; extra++) {
+                while (*cursor == ' ' || *cursor == '\t') {
+                    cursor++;
+                }
+                if (*cursor == '\0' || *cursor == '\n' || *cursor == '\r') {
+                    break;
+                }
+                if (field_count >= sizeof(fields) / sizeof(fields[0])) {
+                    return 0;
+                }
+                char *token = cursor;
+                fields[field_count++] = token;
+                while (*cursor != '\0' && *cursor != ' ' && *cursor != '\t'
+                       && *cursor != '\n' && *cursor != '\r') {
+                    cursor++;
+                }
+                if (*cursor != '\0') {
+                    *cursor++ = '\0';
+                }
+            }
+            break;
+        }
+    }
+    if (month_index == SIZE_MAX || field_count < month_index + 3) {
+        return 0;
     }
     while (*cursor == ' ' || *cursor == '\t') {
         cursor++;
@@ -383,15 +436,15 @@ static int parse_listing_line(HyklArchiveIndex *index, char *line)
     char *name = cursor;
     size_t name_len = strcspn(name, "\r\n");
     name[name_len] = '\0';
-    if (name_len == 0 || tokens[0][0] == '\0') {
+    if (name_len == 0 || fields[0][0] == '\0') {
         return 0;
     }
 
     uint8_t type = HYKL_ENTRY_FILE;
-    bool is_directory = tokens[0][0] == 'd';
+    bool is_directory = fields[0][0] == 'd';
     if (is_directory) {
         type = HYKL_ENTRY_DIR;
-    } else if (tokens[0][0] == 'l') {
+    } else if (fields[0][0] == 'l') {
         type = HYKL_ENTRY_SYMLINK;
         char *arrow = NULL;
         for (char *candidate = name; (candidate = strstr(candidate, " -> ")) != NULL; candidate++) {
@@ -407,10 +460,11 @@ static int parse_listing_line(HyklArchiveIndex *index, char *line)
     }
 
     uint64_t size = 0;
-    if (type != HYKL_ENTRY_DIR && !parse_u64(tokens[4], &size)) {
+    if (type != HYKL_ENTRY_DIR && !parse_u64(fields[month_index - 1], &size)) {
         size = 0;
     }
-    int64_t mtime = parse_listing_time(tokens[5], tokens[6], tokens[7]);
+    int64_t mtime = parse_listing_time(fields[month_index], fields[month_index + 1],
+                                       fields[month_index + 2]);
     char *normalized = NULL;
     size_t normalized_len = 0;
     int safe = normalize_member_path(name, &normalized, &normalized_len, is_directory);
@@ -499,7 +553,8 @@ static int spawn_with_pipe(char *const argv[], HyklOpControl *control,
     }
     pid_t pid = -1;
     if (spawn_rc == 0) {
-        spawn_rc = posix_spawn(&pid, ARCHIVE_TOOL, &actions, NULL, argv, environ);
+        char *archive_envp[] = { "LC_ALL=C", NULL };
+        spawn_rc = posix_spawn(&pid, ARCHIVE_TOOL, &actions, NULL, argv, archive_envp);
     }
     posix_spawn_file_actions_destroy(&actions);
     close(pipe_fds[1]);

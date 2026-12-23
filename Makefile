@@ -4,11 +4,16 @@
 # and native build/hykl-test.
 
 APP_NAME     := Hykl
+APP_VERSION  := 1.0.0
 APP_BUNDLE   := build/$(APP_NAME).app
 CONTENTS_DIR := $(APP_BUNDLE)/Contents
 MACOS_BIN    := $(CONTENTS_DIR)/MacOS/$(APP_NAME)
 PLIST_DEST   := $(CONTENTS_DIR)/Info.plist
+RESOURCES_DIR:= $(CONTENTS_DIR)/Resources
+APP_ICON     := resources/AppIcon.icns
+ICON_DEST    := $(RESOURCES_DIR)/AppIcon.icns
 SIGN_STAMP   := build/.codesign.stamp
+RELEASE_ZIP  := build/$(APP_NAME)-$(APP_VERSION)-universal.zip
 TEST_BIN     := build/hykl-test
 
 CC       := clang
@@ -35,7 +40,7 @@ TEST_OBJS := $(patsubst src/core/%.c,build/test/%.o,$(CORE_ALL_SRCS))
 ALL_DEPS  := $(TEST_OBJS:.o=.d)
 ARCH_BINS :=
 
-.PHONY: all run test selftest clean
+.PHONY: all run test selftest clean install release
 .DEFAULT_GOAL := all
 
 all: $(SIGN_STAMP)
@@ -74,10 +79,13 @@ $(MACOS_BIN): $(ARCH_BINS) | $(CONTENTS_DIR)/MacOS
 $(PLIST_DEST): resources/Info.plist | $(CONTENTS_DIR)
 	cp $< $@
 
-$(CONTENTS_DIR) $(CONTENTS_DIR)/MacOS:
+$(ICON_DEST): $(APP_ICON) | $(RESOURCES_DIR)
+	cp $< $@
+
+$(CONTENTS_DIR) $(CONTENTS_DIR)/MacOS $(RESOURCES_DIR):
 	mkdir -p $@
 
-$(SIGN_STAMP): $(MACOS_BIN) $(PLIST_DEST)
+$(SIGN_STAMP): $(MACOS_BIN) $(PLIST_DEST) $(ICON_DEST)
 	$(CODESIGN) --force --deep --sign - $(APP_BUNDLE)
 	touch $@
 
@@ -98,6 +106,15 @@ test: $(TEST_BIN)
 
 run: all
 	open $(APP_BUNDLE)
+
+install: all
+	$(CODESIGN) --force --deep --sign - $(APP_BUNDLE)
+	rm -rf /Applications/$(APP_NAME).app
+	ditto $(APP_BUNDLE) /Applications/$(APP_NAME).app
+
+release: all
+	$(CODESIGN) --force --deep --sign - $(APP_BUNDLE)
+	ditto -c -k --sequesterRsrc --keepParent $(APP_BUNDLE) $(RELEASE_ZIP)
 
 clean:
 	rm -rf build

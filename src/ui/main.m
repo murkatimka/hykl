@@ -29,6 +29,37 @@
 }
 @end
 
+static NSString *HyklQueryValue(NSURLComponents *components, NSString *name)
+{
+    for (NSURLQueryItem *item in components.queryItems ?: @[]) {
+        if (![item.name isEqualToString:name]) {
+            continue;
+        }
+        NSString *value = item.value ?: @"";
+        if ([value containsString:@"%"]) {
+            NSString *decoded = [value stringByRemovingPercentEncoding];
+            if (decoded != nil) {
+                value = decoded;
+            }
+        }
+        return value;
+    }
+    return nil;
+}
+
+static BOOL HyklURLIsThemeLink(NSURL *url)
+{
+    if (![url isKindOfClass:[NSURL class]] || url.isFileURL) {
+        return NO;
+    }
+    if (![url.scheme.lowercaseString isEqualToString:@"hykl"]) {
+        return NO;
+    }
+    NSURLComponents *components =
+        [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    return [components.host.lowercaseString isEqualToString:@"theme"];
+}
+
 @interface AppDelegate : NSObject <NSApplicationDelegate, PaneViewControllerDelegate,
                                   SearchControllerDelegate, BatchRenameControllerDelegate,
                                   PinnedBarViewDelegate, TransferPickerControllerDelegate,
@@ -73,6 +104,9 @@
 - (void)showBatchRenamePanel;
 - (void)toggleQuickLook;
 - (void)processOpenURLs:(NSArray<NSURL *> *)urls;
+- (BOOL)handleHyklURL:(NSURL *)url;
+- (nullable NSString *)resolvedPathFromQueryValue:(nullable NSString *)value;
+- (PaneViewController *)targetPaneForQueryValue:(nullable NSString *)value;
 - (void)newTabAction:(id)sender;
 - (void)closeTabOrWindowAction:(id)sender;
 - (void)nextTabAction:(id)sender;
@@ -172,8 +206,19 @@
                                              selector:@selector(themeDidChange:)
                                                  name:HyklThemeDidChangeNotification
                                                object:nil];
-    [window makeKeyAndOrderFront:nil];
-    [NSApp activateIgnoringOtherApps:YES];
+    BOOL onlyThemeLinks = self.pendingOpenURLs.count > 0;
+    for (NSURL *url in self.pendingOpenURLs) {
+        if (!HyklURLIsThemeLink(url)) {
+            onlyThemeLinks = NO;
+            break;
+        }
+    }
+    if (onlyThemeLinks) {
+        [window orderFront:nil];
+    } else {
+        [window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
 
     [splitView adjustSubviews];
     CGFloat half = (NSWidth(splitView.bounds) - splitView.dividerThickness) / 2.0;
@@ -224,25 +269,109 @@
 - (void)processOpenURLs:(NSArray<NSURL *> *)urls
 {
     for (NSURL *url in urls) {
-        if (![url isKindOfClass:[NSURL class]] || !url.isFileURL) {
+        if (![url isKindOfClass:[NSURL class]]) {
             continue;
         }
-        NSString *path = [[url.path stringByExpandingTildeInPath] stringByStandardizingPath];
-        if (path.length == 0) {
-            continue;
+        if (url.isFileURL) {
+            NSString *path = [[url.path stringByExpandingTildeInPath] stringByStandardizingPath];
+            if (path.length == 0) {
+                continue;
+            }
+            BOOL isDirectory = NO;
+            if ([[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDirectory]
+                && isDirectory) {
+                [self.activePane navigateToPath:path];
+            } else {
+                [self.activePane revealPath:path];
+            }
+            [self.window makeKeyAndOrderFront:nil];
+            [NSApp activateIgnoringOtherApps:YES];
+            [self.activePane focusTable];
+            return;
         }
+        if ([url.scheme.lowercaseString isEqualToString:@"hykl"]) {
+            [self handleHyklURL:url];
+        }
+    }
+}
+
+- (nullable NSString *)resolvedPathFromQueryValue:(nullable NSString *)value
+{
+    if (![value isKindOfClass:[NSString class]] || value.length == 0) {
+        return nil;
+    }
+    NSString *expanded = [value stringByExpandingTildeInPath];
+    if (expanded.length == 0) {
+        return nil;
+    }
+    NSString *standardized = [expanded stringByStandardizingPath];
+    if (standardized.length == 0 || ![standardized isAbsolutePath]) {
+        return nil;
+    }
+    return standardized;
+}
+
+- (PaneViewController *)targetPaneForQueryValue:(nullable NSString *)value
+{
+    NSString *pane = [value isKindOfClass:[NSString class]] ? value.lowercaseString : @"";
+    if ([pane isEqualToString:@"left"]) {
+        return self.leftPane;
+    }
+    if ([pane isEqualToString:@"right"]) {
+        return self.rightPane;
+    }
+    return self.activePane;
+}
+
+- (BOOL)handleHyklURL:(NSURL *)url
+{
+    NSURLComponents *components =
+        [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    if (components == nil) {
+        return NO;
+    }
+    NSString *action = components.host.lowercaseString;
+    if (action.length == 0) {
+        return NO;
+    }
+    if ([action isEqualToString:@"theme"]) {
+        NSString *identifier = HyklQueryValue(components, @"id");
+        if (identifier.length == 0) {
+            return NO;
+        }
+        [ThemeManager.sharedManager selectThemeWithIdentifier:identifier];
+        return YES;
+    }
+    if (![action isEqualToString:@"open"] && ![action isEqualToString:@"reveal"]) {
+        return NO;
+    }
+    NSString *path = [self resolvedPathFromQueryValue:HyklQueryValue(components, @"path")];
+    if (path == nil) {
+        return NO;
+    }
+    PaneViewController *target =
+        [self targetPaneForQueryValue:HyklQueryValue(components, @"pane")];
+    if (target == nil) {
+        return NO;
+    }
+    if (target != self.activePane) {
+        [self setActivePane:target focusTable:NO];
+    }
+    if ([action isEqualToString:@"open"]) {
         BOOL isDirectory = NO;
         if ([[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDirectory]
             && isDirectory) {
-            [self.activePane navigateToPath:path];
+            [target navigateToPath:path];
         } else {
-            [self.activePane revealPath:path];
+            [target revealPath:path];
         }
-        [self.window makeKeyAndOrderFront:nil];
-        [NSApp activateIgnoringOtherApps:YES];
-        [self.activePane focusTable];
-        return;
+    } else {
+        [target revealPath:path];
     }
+    [self.window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+    [target focusTable];
+    return YES;
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender

@@ -5,6 +5,8 @@
 
 NSNotificationName const HyklThemeDidChangeNotification = @"HyklThemeDidChangeNotification";
 
+static NSString *const kHyklThemeSyncDistributedNotification = @"com.hykl.themeDidChange";
+
 static NSString *const kDefaultPins[] = {
     @"~", @"~/Desktop", @"~/Documents", @"~/Downloads", @"/tmp", @"", @"", @"", @""
 };
@@ -38,6 +40,29 @@ static NSColor *ColorFromHex(NSString *hex)
                                green:(CGFloat)values[1] / 255.0
                                 blue:(CGFloat)values[2] / 255.0
                                alpha:1.0];
+}
+
+static NSString *HyklThemeSyncDirectory(void)
+{
+    return [NSHomeDirectory() stringByAppendingPathComponent:@".config/hykl"];
+}
+
+static NSString *HyklThemeSyncPath(void)
+{
+    return [HyklThemeSyncDirectory() stringByAppendingPathComponent:@"theme"];
+}
+
+static HyklTheme *FindTheme(NSArray<HyklTheme *> *themes, NSString *identifier)
+{
+    if (![identifier isKindOfClass:[NSString class]] || identifier.length == 0) {
+        return nil;
+    }
+    for (HyklTheme *theme in themes) {
+        if ([theme.identifier isEqualToString:identifier]) {
+            return theme;
+        }
+    }
+    return nil;
 }
 
 #pragma mark - HyklTheme
@@ -377,6 +402,10 @@ static NSString *const kHyklPinnedPathsKey = @"HyklPinnedPaths";
 @interface ThemeManager ()
 @property (nonatomic, strong, readwrite) HyklTheme *currentTheme;
 @property (nonatomic, copy, readwrite) NSArray<HyklTheme *> *allThemes;
+- (void)notifyThemeDidChange;
+- (void)writeExternalThemeIdentifier:(NSString *)identifier;
+- (void)postDistributedThemeIdentifier:(NSString *)identifier;
+- (void)distributedThemeDidChange:(NSNotification *)notification;
 @end
 
 @implementation ThemeManager
@@ -396,17 +425,89 @@ static NSString *const kHyklPinnedPathsKey = @"HyklPinnedPaths";
     self = [super init];
     if (self != nil) {
         _allThemes = BuildThemes();
-        NSString *stored = [[NSUserDefaults standardUserDefaults] stringForKey:kHyklThemeIdentifierKey];
-        HyklTheme *selected = nil;
-        for (HyklTheme *theme in _allThemes) {
-            if ([theme.identifier isEqualToString:stored]) {
-                selected = theme;
-                break;
-            }
+        NSString *stored = nil;
+        NSError *readError = nil;
+        NSString *external = [NSString stringWithContentsOfFile:HyklThemeSyncPath()
+                                                       encoding:NSUTF8StringEncoding
+                                                          error:&readError];
+        if (external.length > 0) {
+            NSArray<NSString *> *lines = [external componentsSeparatedByCharactersInSet:
+                [NSCharacterSet newlineCharacterSet]];
+            stored = [lines.firstObject stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        }
+        HyklTheme *selected = FindTheme(_allThemes, stored);
+        if (selected == nil) {
+            stored = [[NSUserDefaults standardUserDefaults] stringForKey:kHyklThemeIdentifierKey];
+            selected = FindTheme(_allThemes, stored);
+        } else {
+            [[NSUserDefaults standardUserDefaults] setObject:selected.identifier
+                                                      forKey:kHyklThemeIdentifierKey];
         }
         _currentTheme = selected ?: _allThemes.firstObject;
+        [[NSDistributedNotificationCenter defaultCenter]
+            addObserver:self
+               selector:@selector(distributedThemeDidChange:)
+                   name:kHyklThemeSyncDistributedNotification
+                 object:nil];
     }
     return self;
+}
+
+- (void)dealloc
+{
+    [[NSDistributedNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)writeExternalThemeIdentifier:(NSString *)identifier
+{
+    NSString *directory = HyklThemeSyncDirectory();
+    NSFileManager *manager = [NSFileManager defaultManager];
+    BOOL isDirectory = NO;
+    if (![manager fileExistsAtPath:directory isDirectory:&isDirectory]) {
+        [manager createDirectoryAtPath:directory
+           withIntermediateDirectories:YES
+                            attributes:@{ NSFilePosixPermissions : @0755 }
+                                 error:nil];
+    }
+    (void)chmod(directory.fileSystemRepresentation, 0755);
+    NSString *contents = [identifier stringByAppendingString:@"\n"];
+    NSData *data = [contents dataUsingEncoding:NSUTF8StringEncoding];
+    [data writeToFile:HyklThemeSyncPath() atomically:YES];
+}
+
+- (void)postDistributedThemeIdentifier:(NSString *)identifier
+{
+    [[NSDistributedNotificationCenter defaultCenter]
+        postNotificationName:kHyklThemeSyncDistributedNotification
+                      object:identifier
+                    userInfo:nil
+          deliverImmediately:YES];
+}
+
+- (void)distributedThemeDidChange:(NSNotification *)notification
+{
+    id object = notification.object;
+    if (![object isKindOfClass:[NSString class]]) {
+        return;
+    }
+    NSString *identifier = (NSString *)object;
+    void (^apply)(void) = ^{
+        HyklTheme *selected = FindTheme(self.allThemes, identifier);
+        if (selected == nil
+            || [selected.identifier isEqualToString:self.currentTheme.identifier]) {
+            return;
+        }
+        self.currentTheme = selected;
+        [[NSUserDefaults standardUserDefaults] setObject:selected.identifier
+                                                  forKey:kHyklThemeIdentifierKey];
+        [self notifyThemeDidChange];
+    };
+    if ([NSThread isMainThread]) {
+        apply();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), apply);
+    }
 }
 
 - (void)notifyThemeDidChange
@@ -424,22 +525,15 @@ static NSString *const kHyklPinnedPathsKey = @"HyklPinnedPaths";
 
 - (void)selectThemeWithIdentifier:(NSString *)identifier
 {
-    if (![identifier isKindOfClass:[NSString class]]) {
-        return;
-    }
-    HyklTheme *selected = nil;
-    for (HyklTheme *theme in self.allThemes) {
-        if ([theme.identifier isEqualToString:identifier]) {
-            selected = theme;
-            break;
-        }
-    }
+    HyklTheme *selected = FindTheme(self.allThemes, identifier);
     if (selected == nil) {
         return;
     }
     self.currentTheme = selected;
     [[NSUserDefaults standardUserDefaults] setObject:selected.identifier
                                               forKey:kHyklThemeIdentifierKey];
+    [self writeExternalThemeIdentifier:selected.identifier];
+    [self postDistributedThemeIdentifier:selected.identifier];
     [self notifyThemeDidChange];
 }
 
@@ -689,6 +783,8 @@ static NSString *const kHyklPinnedPathsKey = @"HyklPinnedPaths";
     if (defaultTheme != nil) {
         self.currentTheme = defaultTheme;
         [defaults setObject:defaultTheme.identifier forKey:kHyklThemeIdentifierKey];
+        [self writeExternalThemeIdentifier:defaultTheme.identifier];
+        [self postDistributedThemeIdentifier:defaultTheme.identifier];
     }
     [self notifyThemeDidChange];
 }

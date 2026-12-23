@@ -2,6 +2,7 @@
 
 #import <dispatch/dispatch.h>
 #import <fcntl.h>
+#import <math.h>
 #import <stdlib.h>
 #import <string.h>
 #import <time.h>
@@ -52,6 +53,72 @@
 
 @end
 
+@interface HyklTableHeaderCell : NSTableHeaderCell
+@end
+
+@implementation HyklTableHeaderCell
+
+- (void)drawWithFrame:(NSRect)cellFrame inView:(NSView *)controlView
+{
+    (void)controlView;
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
+    NSString *title = self.stringValue ?: @"";
+    NSMutableParagraphStyle *style = [[NSMutableParagraphStyle alloc] init];
+    style.alignment = self.alignment;
+    style.lineBreakMode = NSLineBreakByTruncatingTail;
+    NSAttributedString *string = [[NSAttributedString alloc] initWithString:title attributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: theme.textMuted,
+        NSParagraphStyleAttributeName: style
+    }];
+    NSRect textRect = NSInsetRect(cellFrame, 8.0, 0.0);
+    textRect.size.height = string.size.height;
+    textRect.origin.y = NSMidY(cellFrame) - textRect.size.height / 2.0;
+    [string drawInRect:textRect];
+}
+
+@end
+
+@interface HyklTableHeaderView : NSTableHeaderView
+@property (nonatomic, assign) BOOL paneActive;
+@end
+
+@implementation HyklTableHeaderView
+
+- (void)setPaneActive:(BOOL)paneActive
+{
+    if (_paneActive != paneActive) {
+        _paneActive = paneActive;
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)drawRect:(NSRect)dirtyRect
+{
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
+    NSColor *background = self.paneActive ? theme.chromeActiveBg : theme.chromeInactiveBg;
+    [background setFill];
+    NSRectFillUsingOperation(self.bounds, NSCompositingOperationSourceOver);
+    [theme.hairline setFill];
+    CGFloat y = self.isFlipped ? NSMaxY(self.bounds) - 1.0 : NSMinY(self.bounds);
+    NSRectFill(NSMakeRect(NSMinX(self.bounds), y, NSWidth(self.bounds), 1.0));
+    NSArray<NSTableColumn *> *columns = self.tableView.tableColumns;
+    for (NSUInteger index = 0; index < columns.count; index++) {
+        NSRect cellFrame = [self headerRectOfColumn:(NSInteger)index];
+        if (NSIntersectsRect(cellFrame, dirtyRect)) {
+            [columns[index].headerCell drawWithFrame:cellFrame inView:self];
+        }
+    }
+}
+
+@end
+
+typedef NS_ENUM(NSInteger, HyklHairlineEdge) {
+    HyklHairlineEdgeNone = 0,
+    HyklHairlineEdgeTop,
+    HyklHairlineEdgeBottom,
+};
+
 @interface HyklPaneView : NSView
 @property (nonatomic, assign, getter=isActive) BOOL active;
 @end
@@ -68,51 +135,162 @@
 
 - (void)drawRect:(NSRect)dirtyRect
 {
-    [super drawRect:dirtyRect];
-    HyklThemeManager *theme = [HyklThemeManager shared];
-    NSColor *background = self.active ? theme.palette.bgActivePane : theme.palette.bgPrimary;
+    (void)dirtyRect;
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
+    NSColor *background = self.active ? theme.paneActiveBg : theme.paneInactiveBg;
     [background setFill];
-    NSRectFillUsingOperation(dirtyRect, NSCompositingOperationSourceOver);
+    NSRectFillUsingOperation(self.bounds, NSCompositingOperationSourceOver);
     if (self.active) {
-        [theme.palette.accent setFill];
-        NSRect accent = NSMakeRect(NSMinX(self.bounds), NSMaxY(self.bounds) - 2.0,
-                                   NSWidth(self.bounds), 2.0);
+        [theme.accent setFill];
+        NSRect accent = NSMakeRect(NSMinX(self.bounds), NSMaxY(self.bounds) - 1.0,
+                                   NSWidth(self.bounds), 1.0);
         NSRectFill(accent);
     }
 }
 
 @end
 
+@interface HyklBarView : NSView
+@property (nonatomic, strong, nullable) NSColor *fillColor;
+@property (nonatomic, strong, nullable) NSColor *edgeColor;
+@property (nonatomic, assign) HyklHairlineEdge edge;
+@end
+
+@implementation HyklBarView
+
+- (void)drawRect:(NSRect)dirtyRect
+{
+    (void)dirtyRect;
+    NSRect bounds = self.bounds;
+    if (self.fillColor != nil) {
+        [self.fillColor setFill];
+        NSRectFillUsingOperation(bounds, NSCompositingOperationSourceOver);
+    }
+    if (self.edgeColor != nil && self.edge != HyklHairlineEdgeNone) {
+        [self.edgeColor setFill];
+        NSRect line = self.edge == HyklHairlineEdgeTop
+            ? NSMakeRect(NSMinX(bounds), NSMaxY(bounds) - 1.0, NSWidth(bounds), 1.0)
+            : NSMakeRect(NSMinX(bounds), NSMinY(bounds), NSWidth(bounds), 1.0);
+        NSRectFill(line);
+    }
+}
+
+@end
+
 @interface HyklTableRowView : NSTableRowView
-@property (nonatomic, strong, nullable) NSColor *tintColor;
-@property (nonatomic, strong, nullable) NSColor *selectionColor;
-@property (nonatomic, assign) CGFloat selectionRadius;
+@property (nonatomic, strong, nullable) NSColor *diffTint;
+@property (nonatomic, assign) BOOL paneActive;
+@property (nonatomic, assign) BOOL cursorRow;
+@property (nonatomic, assign) BOOL multiSelected;
 @end
 
 @implementation HyklTableRowView
 
 - (void)drawBackgroundInRect:(NSRect)dirtyRect
 {
-    [super drawBackgroundInRect:dirtyRect];
-    if (self.tintColor != nil) {
-        [self.tintColor setFill];
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
+    CGFloat radius = ThemeManager.sharedManager.cornerRadius;
+    if (self.diffTint != nil) {
+        [self.diffTint setFill];
         NSRectFillUsingOperation(dirtyRect, NSCompositingOperationSourceOver);
     }
+    if (!self.cursorRow && !self.multiSelected) {
+        return;
+    }
+    NSRect selectionRect = self.bounds;
+    if (radius > 0.0) {
+        selectionRect = NSInsetRect(selectionRect, 4.0, 0.0);
+    }
+    NSColor *fill = self.cursorRow
+        ? (self.paneActive ? theme.rowCursorActive : theme.rowCursorInactive)
+        : theme.rowMultiSelectBg;
+    [fill setFill];
+    if (radius > 0.0) {
+        NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:selectionRect
+                                                              xRadius:radius
+                                                              yRadius:radius];
+        [path fill];
+    } else {
+        NSRectFillUsingOperation(selectionRect, NSCompositingOperationSourceOver);
+    }
+    NSColor *bar = self.cursorRow
+        ? (self.paneActive ? theme.accent : theme.hairline) : theme.rowMultiSelectBar;
+    [bar setFill];
+    NSRectFill(NSMakeRect(NSMinX(selectionRect), NSMinY(selectionRect), 2.0,
+                          NSHeight(selectionRect)));
 }
 
 - (void)drawSelectionInRect:(NSRect)dirtyRect
 {
-    if (!self.selected || self.selectionColor == nil) {
-        [super drawSelectionInRect:dirtyRect];
-        return;
-    }
-    [self.selectionColor setFill];
-    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(dirtyRect, 2.0, 1.0)
-                                                         xRadius:self.selectionRadius
-                                                         yRadius:self.selectionRadius];
-    [path fill];
+    (void)dirtyRect;
 }
 
+@end
+
+@interface HyklDiffBadgeView : NSView
+@property (nonatomic, copy) NSString *badgeText;
+@property (nonatomic, strong, nullable) NSColor *foregroundColor;
+@property (nonatomic, strong, nullable) NSColor *badgeFillColor;
+- (void)configureWithText:(NSString *)text foreground:(nullable NSColor *)foreground
+                     fill:(nullable NSColor *)fill;
+@end
+
+@implementation HyklDiffBadgeView
+
+- (NSSize)intrinsicContentSize
+{
+    if (self.badgeText.length == 0) {
+        return NSMakeSize(0.0, 0.0);
+    }
+    NSDictionary<NSAttributedStringKey, id> *attributes = @{
+        NSFontAttributeName: [ThemeManager badgeFont]
+    };
+    NSSize size = [self.badgeText sizeWithAttributes:attributes];
+    return NSMakeSize(ceil(size.width) + 8.0, ceil(size.height) + 2.0);
+}
+
+- (void)configureWithText:(NSString *)text foreground:(nullable NSColor *)foreground
+                     fill:(nullable NSColor *)fill
+{
+    self.badgeText = text ?: @"";
+    self.foregroundColor = foreground;
+    self.badgeFillColor = fill;
+    [self invalidateIntrinsicContentSize];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)drawRect:(NSRect)dirtyRect
+{
+    (void)dirtyRect;
+    if (self.badgeText.length == 0 || self.badgeFillColor == nil
+        || self.foregroundColor == nil) {
+        return;
+    }
+    CGFloat radius = ThemeManager.sharedManager.cornerRadius;
+    NSRect bounds = NSInsetRect(self.bounds, 0.5, 0.5);
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:bounds
+                                                          xRadius:radius
+                                                          yRadius:radius];
+    [self.badgeFillColor setFill];
+    [path fill];
+    NSDictionary<NSAttributedStringKey, id> *attributes = @{
+        NSFontAttributeName: [ThemeManager badgeFont],
+        NSForegroundColorAttributeName: self.foregroundColor
+    };
+    NSSize textSize = [self.badgeText sizeWithAttributes:attributes];
+    NSPoint point = NSMakePoint((NSWidth(self.bounds) - textSize.width) / 2.0,
+                                (NSHeight(self.bounds) - textSize.height) / 2.0);
+    [self.badgeText drawAtPoint:point withAttributes:attributes];
+}
+
+@end
+
+@interface HyklNameCellView : NSTableCellView
+@property (nonatomic, strong) HyklDiffBadgeView *badgeView;
+@property (nonatomic, strong) NSLayoutConstraint *textTrailingConstraint;
+@end
+
+@implementation HyklNameCellView
 @end
 
 static NSString *HyklFormatByteCount(uint64_t bytes)
@@ -197,10 +375,15 @@ static NSString *HyklFormatDate(int64_t seconds)
 @property (nonatomic, copy, readwrite) NSString *currentPath;
 @property (nonatomic, strong) HyklTableView *tableView;
 @property (nonatomic, strong) NSScrollView *scrollView;
+@property (nonatomic, strong) HyklBarView *pathBar;
 @property (nonatomic, strong) NSTextField *pathField;
+@property (nonatomic, strong) HyklBarView *filterBar;
 @property (nonatomic, strong) NSSearchField *filterField;
+@property (nonatomic, strong) HyklBarView *statusBar;
 @property (nonatomic, strong) NSTextField *statusField;
 @property (nonatomic, strong) NSStackView *tabBar;
+@property (nonatomic, strong) NSLayoutConstraint *tabBarHeightConstraint;
+@property (nonatomic, strong) NSLayoutConstraint *filterBarHeightConstraint;
 @property (nonatomic, strong) NSMutableArray<HyklPaneTabState *> *tabs;
 @property (nonatomic, assign) NSUInteger activeTabIndex;
 @property (nonatomic, copy, nullable) NSString *archivePath;
@@ -244,6 +427,8 @@ static NSString *HyklFormatDate(int64_t seconds)
 - (void)updateActiveAppearance;
 - (void)applyTheme;
 - (void)themeDidChange:(NSNotification *)notification;
+- (void)showFilterBar;
+- (void)hideFilterBar;
 - (void)clearList;
 - (void)clearSelectionState;
 - (void)syncTableSelection;
@@ -254,6 +439,7 @@ static NSString *HyklFormatDate(int64_t seconds)
 - (HyklDiffStatus)diffStatusForEntry:(const HyklEntry *)entry;
 - (NSString *)diffLabelForStatus:(HyklDiffStatus)status;
 - (NSColor *)diffColorForStatus:(HyklDiffStatus)status;
+- (NSColor *)diffBackgroundColorForStatus:(HyklDiffStatus)status;
 - (void)cancelSizeTask;
 - (NSDictionary *)cachedSizeForEntry:(const HyklEntry *)entry name:(NSString *)name;
 - (void)calculateFolderSizesForNames:(NSArray<NSString *> *)names mtimes:(NSDictionary *)mtimes;
@@ -392,41 +578,63 @@ static NSString *HyklFormatDate(int64_t seconds)
 - (void)viewDidLoad
 {
     [super viewDidLoad];
-
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
     HyklPaneView *root = (HyklPaneView *)self.view;
 
     NSStackView *tabBar = [[NSStackView alloc] initWithFrame:NSZeroRect];
     tabBar.translatesAutoresizingMaskIntoConstraints = NO;
     tabBar.orientation = NSUserInterfaceLayoutOrientationHorizontal;
     tabBar.alignment = NSLayoutAttributeCenterY;
-    tabBar.spacing = 4.0;
+    tabBar.spacing = 0.0;
+    tabBar.edgeInsets = NSEdgeInsetsMake(0.0, 4.0, 0.0, 4.0);
+    tabBar.wantsLayer = YES;
 
     NSButton *addTabButton = [NSButton buttonWithTitle:@"+" target:self action:@selector(newTabAction:)];
     addTabButton.bordered = NO;
-    addTabButton.font = [NSFont systemFontOfSize:11.0];
+    addTabButton.font = [ThemeManager uiSmallFont];
     [tabBar addArrangedSubview:addTabButton];
+
+    HyklBarView *pathBar = [[HyklBarView alloc] initWithFrame:NSZeroRect];
+    pathBar.translatesAutoresizingMaskIntoConstraints = NO;
+    pathBar.edge = HyklHairlineEdgeBottom;
 
     NSTextField *pathField = [[NSTextField alloc] initWithFrame:NSZeroRect];
     pathField.translatesAutoresizingMaskIntoConstraints = NO;
     pathField.editable = YES;
     pathField.selectable = YES;
-    pathField.bezeled = YES;
-    pathField.drawsBackground = YES;
+    pathField.bezeled = NO;
+    pathField.drawsBackground = NO;
+    pathField.backgroundColor = NSColor.clearColor;
+    pathField.focusRingType = NSFocusRingTypeNone;
     pathField.usesSingleLineMode = YES;
-    pathField.font = [NSFont systemFontOfSize:13.0];
+    pathField.font = [ThemeManager uiSmallFont];
+    pathField.textColor = self.isActive ? theme.textPrimary : theme.textSecondary;
     pathField.placeholderString = @"Path";
     pathField.delegate = self;
     pathField.target = self;
     pathField.action = @selector(pathFieldAction:);
+    [pathBar addSubview:pathField];
+
+    HyklBarView *filterBar = [[HyklBarView alloc] initWithFrame:NSZeroRect];
+    filterBar.translatesAutoresizingMaskIntoConstraints = NO;
+    filterBar.edge = HyklHairlineEdgeBottom;
+    filterBar.fillColor = theme.filterInputBg;
+    filterBar.hidden = YES;
 
     NSSearchField *filterField = [[NSSearchField alloc] initWithFrame:NSZeroRect];
     filterField.translatesAutoresizingMaskIntoConstraints = NO;
     filterField.placeholderString = @"Filter...";
-    filterField.font = [NSFont systemFontOfSize:13.0];
+    filterField.font = [ThemeManager uiSmallFont];
+    filterField.textColor = theme.textPrimary;
+    filterField.bezeled = NO;
+    filterField.drawsBackground = NO;
+    filterField.backgroundColor = NSColor.clearColor;
+    filterField.focusRingType = NSFocusRingTypeNone;
     filterField.delegate = self;
     filterField.sendsSearchStringImmediately = YES;
     filterField.target = self;
     filterField.action = @selector(filterFieldAction:);
+    [filterBar addSubview:filterField];
 
     NSScrollView *scrollView = [[NSScrollView alloc] initWithFrame:NSZeroRect];
     scrollView.translatesAutoresizingMaskIntoConstraints = NO;
@@ -434,6 +642,10 @@ static NSString *HyklFormatDate(int64_t seconds)
     scrollView.hasHorizontalScroller = NO;
     scrollView.autohidesScrollers = YES;
     scrollView.borderType = NSNoBorder;
+    scrollView.drawsBackground = YES;
+    scrollView.backgroundColor = self.isActive ? theme.paneActiveBg : theme.paneInactiveBg;
+    scrollView.contentView.drawsBackground = YES;
+    scrollView.contentView.backgroundColor = self.isActive ? theme.paneActiveBg : theme.paneInactiveBg;
 
     HyklTableView *tableView = [[HyklTableView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 540.0, 500.0)];
     tableView.paneOwner = self;
@@ -441,12 +653,19 @@ static NSString *HyklFormatDate(int64_t seconds)
     tableView.delegate = self;
     tableView.allowsMultipleSelection = YES;
     tableView.allowsEmptySelection = YES;
-    tableView.usesAlternatingRowBackgroundColors = YES;
-    tableView.rowHeight = 22.0;
+    tableView.usesAlternatingRowBackgroundColors = NO;
+    tableView.backgroundColor = self.isActive ? theme.paneActiveBg : theme.paneInactiveBg;
+    tableView.selectionHighlightStyle = NSTableViewSelectionHighlightStyleNone;
+    tableView.rowHeight = ThemeManager.sharedManager.rowHeight;
+    tableView.intercellSpacing = NSMakeSize(0.0, 0.0);
     tableView.columnAutoresizingStyle = NSTableViewFirstColumnOnlyAutoresizingStyle;
     tableView.target = self;
     tableView.doubleAction = @selector(tableViewDoubleClick:);
     tableView.allowsColumnReordering = NO;
+    HyklTableHeaderView *headerView = [[HyklTableHeaderView alloc] initWithFrame:
+        NSMakeRect(0.0, 0.0, 540.0, [ThemeManager colHeaderH])];
+    headerView.paneActive = self.isActive;
+    tableView.headerView = headerView;
 
     NSTableColumn *nameColumn = [[NSTableColumn alloc] initWithIdentifier:@"name"];
     nameColumn.title = @"Name";
@@ -472,7 +691,17 @@ static NSString *HyklFormatDate(int64_t seconds)
     [tableView addTableColumn:nameColumn];
     [tableView addTableColumn:sizeColumn];
     [tableView addTableColumn:modifiedColumn];
+    for (NSTableColumn *column in tableView.tableColumns) {
+        HyklTableHeaderCell *cell = [[HyklTableHeaderCell alloc] init];
+        cell.stringValue = column.title;
+        cell.alignment = NSTextAlignmentLeft;
+        column.headerCell = cell;
+    }
     scrollView.documentView = tableView;
+
+    HyklBarView *statusBar = [[HyklBarView alloc] initWithFrame:NSZeroRect];
+    statusBar.translatesAutoresizingMaskIntoConstraints = NO;
+    statusBar.edge = HyklHairlineEdgeTop;
 
     NSTextField *statusField = [NSTextField labelWithString:@""];
     statusField.translatesAutoresizingMaskIntoConstraints = NO;
@@ -482,46 +711,67 @@ static NSString *HyklFormatDate(int64_t seconds)
     statusField.drawsBackground = NO;
     statusField.usesSingleLineMode = YES;
     statusField.lineBreakMode = NSLineBreakByTruncatingTail;
-    statusField.font = [NSFont systemFontOfSize:11.0];
-    statusField.textColor = [NSColor secondaryLabelColor];
+    statusField.font = [ThemeManager monoFont];
+    statusField.textColor = theme.textSecondary;
+    [statusBar addSubview:statusField];
 
     [root addSubview:tabBar];
-    [root addSubview:pathField];
-    [root addSubview:filterField];
+    [root addSubview:pathBar];
+    [root addSubview:filterBar];
     [root addSubview:scrollView];
-    [root addSubview:statusField];
+    [root addSubview:statusBar];
 
+    self.tabBarHeightConstraint = [tabBar.heightAnchor constraintEqualToConstant:[ThemeManager tabbarH]];
+    self.filterBarHeightConstraint = [filterBar.heightAnchor constraintEqualToConstant:0.0];
     [NSLayoutConstraint activateConstraints:@[
-        [tabBar.topAnchor constraintEqualToAnchor:root.topAnchor constant:4.0],
-        [tabBar.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:8.0],
-        [tabBar.trailingAnchor constraintLessThanOrEqualToAnchor:root.trailingAnchor constant:-8.0],
-        [tabBar.heightAnchor constraintEqualToConstant:24.0],
+        [tabBar.topAnchor constraintEqualToAnchor:root.topAnchor constant:1.0],
+        [tabBar.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+        [tabBar.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+        self.tabBarHeightConstraint,
 
-        [pathField.topAnchor constraintEqualToAnchor:tabBar.bottomAnchor constant:2.0],
-        [pathField.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:8.0],
-        [pathField.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-8.0],
-        [pathField.heightAnchor constraintEqualToConstant:24.0],
+        [pathBar.topAnchor constraintEqualToAnchor:tabBar.bottomAnchor],
+        [pathBar.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+        [pathBar.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+        [pathBar.heightAnchor constraintEqualToConstant:[ThemeManager pathbarH]],
 
-        [filterField.topAnchor constraintEqualToAnchor:pathField.bottomAnchor constant:6.0],
-        [filterField.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:8.0],
-        [filterField.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-8.0],
-        [filterField.heightAnchor constraintEqualToConstant:24.0],
+        [pathField.topAnchor constraintEqualToAnchor:pathBar.topAnchor],
+        [pathField.bottomAnchor constraintEqualToAnchor:pathBar.bottomAnchor],
+        [pathField.leadingAnchor constraintEqualToAnchor:pathBar.leadingAnchor constant:[ThemeManager padX]],
+        [pathField.trailingAnchor constraintEqualToAnchor:pathBar.trailingAnchor constant:-[ThemeManager padX]],
 
-        [scrollView.topAnchor constraintEqualToAnchor:filterField.bottomAnchor constant:6.0],
-        [scrollView.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:8.0],
-        [scrollView.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-8.0],
-        [scrollView.bottomAnchor constraintEqualToAnchor:statusField.topAnchor constant:-4.0],
+        [filterBar.topAnchor constraintEqualToAnchor:pathBar.bottomAnchor],
+        [filterBar.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+        [filterBar.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+        self.filterBarHeightConstraint,
 
-        [statusField.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:8.0],
-        [statusField.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-8.0],
-        [statusField.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-6.0],
+        [filterField.topAnchor constraintEqualToAnchor:filterBar.topAnchor],
+        [filterField.bottomAnchor constraintEqualToAnchor:filterBar.bottomAnchor constant:-1.0],
+        [filterField.leadingAnchor constraintEqualToAnchor:filterBar.leadingAnchor constant:[ThemeManager padX]],
+        [filterField.trailingAnchor constraintEqualToAnchor:filterBar.trailingAnchor constant:-[ThemeManager padX]],
+
+        [scrollView.topAnchor constraintEqualToAnchor:filterBar.bottomAnchor],
+        [scrollView.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+        [scrollView.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+        [scrollView.bottomAnchor constraintEqualToAnchor:statusBar.topAnchor],
+
+        [statusBar.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+        [statusBar.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+        [statusBar.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
+        [statusBar.heightAnchor constraintEqualToConstant:[ThemeManager statusbarH]],
+
+        [statusField.leadingAnchor constraintEqualToAnchor:statusBar.leadingAnchor constant:[ThemeManager padX]],
+        [statusField.trailingAnchor constraintEqualToAnchor:statusBar.trailingAnchor constant:-[ThemeManager padX]],
+        [statusField.centerYAnchor constraintEqualToAnchor:statusBar.centerYAnchor],
     ]];
 
     self.tabBar = tabBar;
+    self.pathBar = pathBar;
     self.pathField = pathField;
+    self.filterBar = filterBar;
     self.filterField = filterField;
     self.scrollView = scrollView;
     self.tableView = tableView;
+    self.statusBar = statusBar;
     self.statusField = statusField;
 
     self.updatingSortDescriptors = YES;
@@ -551,30 +801,121 @@ static NSString *HyklFormatDate(int64_t seconds)
         ((HyklPaneView *)self.view).active = self.isActive;
     }
     [self applyTheme];
+    if (self.tableView != nil) {
+        [self.tableView reloadData];
+        [self updateCutAppearance];
+        [self updateStatus];
+    }
 }
 
 - (void)applyTheme
 {
-    if (self.pathField == nil || self.statusField == nil) {
+    if (self.pathField == nil || self.statusField == nil || self.tableView == nil) {
         return;
     }
-    [HyklPaneAppearance applyTheme:[HyklThemeManager shared]
-                                  root:self.view
-                                 table:self.tableView
-                              pathField:self.pathField
-                            filterField:self.filterField
-                                tabBar:self.tabBar
-                            statusField:self.statusField
-                                 active:self.isActive];
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
+    BOOL active = self.isActive;
+    NSColor *paneBg = active ? theme.paneActiveBg : theme.paneInactiveBg;
+    if ([self.view isKindOfClass:[HyklPaneView class]]) {
+        HyklPaneView *root = (HyklPaneView *)self.view;
+        root.active = active;
+        [root setNeedsDisplay:YES];
+    }
+
+    self.tabBar.wantsLayer = YES;
+    self.tabBar.layer.backgroundColor = (active ? theme.chromeActiveBg : theme.chromeInactiveBg).CGColor;
+    self.tabBar.layer.borderColor = theme.hairline.CGColor;
+    self.tabBar.layer.borderWidth = 1.0;
+    self.tabBar.layer.cornerRadius = 0.0;
+    for (NSView *view in self.tabBar.arrangedSubviews) {
+        if (![view isKindOfClass:[NSButton class]]) {
+            continue;
+        }
+        NSButton *button = (NSButton *)view;
+        button.bordered = NO;
+        button.font = [ThemeManager uiSmallFont];
+        button.wantsLayer = YES;
+        button.layer.cornerRadius = 0.0;
+        if (button.action == @selector(tabButtonAction:) && button.tag >= 0
+            && (NSUInteger)button.tag < self.tabs.count) {
+            BOOL activeTab = (NSUInteger)button.tag == self.activeTabIndex;
+            button.layer.backgroundColor = activeTab ? theme.paneActiveBg.CGColor
+                                                     : NSColor.clearColor.CGColor;
+            button.layer.borderWidth = activeTab ? 1.0 : 0.0;
+            button.layer.borderColor = theme.hairline.CGColor;
+            button.contentTintColor = activeTab ? theme.textPrimary : theme.textSecondary;
+        } else {
+            button.layer.backgroundColor = NSColor.clearColor.CGColor;
+            button.layer.borderWidth = 0.0;
+            button.contentTintColor = theme.textSecondary;
+        }
+    }
+
+    self.pathBar.fillColor = nil;
+    self.pathBar.edgeColor = theme.hairlineSubtle;
+    [self.pathBar setNeedsDisplay:YES];
+    self.pathField.bezeled = NO;
+    self.pathField.drawsBackground = NO;
+    self.pathField.backgroundColor = NSColor.clearColor;
+    self.pathField.focusRingType = NSFocusRingTypeNone;
+    self.pathField.font = [ThemeManager uiSmallFont];
+    self.pathField.textColor = active ? theme.textPrimary : theme.textSecondary;
+
+    self.filterBar.fillColor = theme.filterInputBg;
+    self.filterBar.edgeColor = theme.hairline;
+    [self.filterBar setNeedsDisplay:YES];
+    self.filterField.bezeled = NO;
+    self.filterField.drawsBackground = NO;
+    self.filterField.backgroundColor = NSColor.clearColor;
+    self.filterField.focusRingType = NSFocusRingTypeNone;
+    self.filterField.font = [ThemeManager uiSmallFont];
+    self.filterField.textColor = theme.textPrimary;
+
+    self.scrollView.borderType = NSNoBorder;
+    self.scrollView.drawsBackground = YES;
+    self.scrollView.backgroundColor = paneBg;
+    self.scrollView.contentView.drawsBackground = YES;
+    self.scrollView.contentView.backgroundColor = paneBg;
+    if ([self.tableView.headerView isKindOfClass:[HyklTableHeaderView class]]) {
+        HyklTableHeaderView *headerView = (HyklTableHeaderView *)self.tableView.headerView;
+        headerView.paneActive = active;
+        [headerView setNeedsDisplay:YES];
+    }
+    self.tableView.backgroundColor = paneBg;
+    self.tableView.usesAlternatingRowBackgroundColors = NO;
+    self.tableView.rowHeight = ThemeManager.sharedManager.rowHeight;
+    self.tableView.selectionHighlightStyle = NSTableViewSelectionHighlightStyleNone;
+    self.tableView.gridColor = theme.hairlineSubtle;
+    [self.tableView setNeedsDisplay:YES];
+
+    self.statusBar.fillColor = active ? theme.chromeActiveBg : theme.chromeInactiveBg;
+    self.statusBar.edgeColor = theme.hairline;
+    [self.statusBar setNeedsDisplay:YES];
+    self.statusField.font = [ThemeManager monoFont];
+    self.statusField.textColor = theme.textSecondary;
 }
 
 - (void)themeDidChange:(NSNotification *)notification
 {
     (void)notification;
+    NSClipView *clipView = self.scrollView.contentView;
+    NSPoint scrollOrigin = clipView.bounds.origin;
+    NSIndexSet *selection = [self.tableView.selectedRowIndexes copy];
+    NSInteger cursorRow = self.cursorRow;
+    NSIndexSet *marks = [self.markedRows copy];
+    [HyklFileIconProvider clearCache];
     [self applyTheme];
     [self refreshTabBar];
     [self.tableView reloadData];
+    self.cursorRow = cursorRow;
+    self.markedRows = [marks mutableCopy];
+    self.updatingSelection = YES;
+    [self.tableView selectRowIndexes:selection byExtendingSelection:NO];
+    self.updatingSelection = NO;
+    [clipView scrollToPoint:scrollOrigin];
+    [self.scrollView reflectScrolledClipView:clipView];
     [self updateCutAppearance];
+    [self updateStatus];
 }
 
 #pragma mark - Tabs
@@ -631,11 +972,16 @@ static NSString *HyklFormatDate(int64_t seconds)
         [self.tabBar removeArrangedSubview:view];
         [view removeFromSuperview];
     }
-    self.tabBar.hidden = self.tabs.count < 2;
-    if (self.tabs.count < 2) {
+    BOOL hidden = self.tabs.count < 2;
+    self.tabBar.hidden = hidden;
+    if (self.tabBarHeightConstraint != nil) {
+        self.tabBarHeightConstraint.constant = hidden ? 0.0 : [ThemeManager tabbarH];
+    }
+    if (hidden) {
         [self applyTheme];
         return;
     }
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
     for (NSUInteger i = 0; i < self.tabs.count; i++) {
         HyklPaneTabState *state = self.tabs[i];
         NSButton *button = [NSButton buttonWithTitle:[self tabTitleForState:state]
@@ -644,7 +990,7 @@ static NSString *HyklFormatDate(int64_t seconds)
         button.tag = (NSInteger)i;
         button.bordered = NO;
         button.contentTintColor = i == self.activeTabIndex
-            ? [HyklThemeManager shared].palette.accent : [HyklThemeManager shared].palette.textMuted;
+            ? theme.textPrimary : theme.textSecondary;
         [self.tabBar insertArrangedSubview:button atIndex:self.tabBar.arrangedSubviews.count - 1];
     }
     [self applyTheme];
@@ -781,7 +1127,7 @@ static NSString *HyklFormatDate(int64_t seconds)
     if (slot >= 9) {
         return;
     }
-    NSString *path = [[HyklThemeManager shared] pinnedPathAtIndex:slot];
+    NSString *path = [[ThemeManager sharedManager] pinnedPathAtIndex:slot];
     if (path.length == 0) {
         [self showStatusMessage:[NSString stringWithFormat:@"Pinned slot %lu is empty", (unsigned long)(slot + 1)]];
         return;
@@ -796,7 +1142,7 @@ static NSString *HyklFormatDate(int64_t seconds)
         [self archiveReadOnly];
         return;
     }
-    NSInteger slot = [[HyklThemeManager shared] togglePinnedPath:self.currentPath];
+    NSInteger slot = [[ThemeManager sharedManager] togglePinnedPath:self.currentPath];
     if (slot > 0) {
         [self showStatusMessage:[NSString stringWithFormat:@"Pinned to slot %ld", (long)slot]];
     } else if (slot == 0) {
@@ -811,7 +1157,7 @@ static NSString *HyklFormatDate(int64_t seconds)
     if (slot >= 9) {
         return;
     }
-    NSString *path = [[HyklThemeManager shared] pinnedPathAtIndex:slot];
+    NSString *path = [[ThemeManager sharedManager] pinnedPathAtIndex:slot];
     if (path.length == 0) {
         [self showStatusMessage:[NSString stringWithFormat:@"Pinned slot %lu is empty", (unsigned long)(slot + 1)]];
         return;
@@ -1200,6 +1546,7 @@ static NSString *HyklFormatDate(int64_t seconds)
     if (self.cursorRow >= 0 && self.cursorRow < rowCount) {
         [self.tableView scrollRowToVisible:self.cursorRow];
     }
+    [self updateCutAppearance];
     [self updateStatus];
 }
 
@@ -1222,18 +1569,15 @@ static NSString *HyklFormatDate(int64_t seconds)
         ? [self.currentPath stringByAppendingPathComponent:name]
         : @"";
     BOOL cut = fullPath.length > 0 && [[FileOpsController sharedController] isPathCut:fullPath];
-    rowView.alphaValue = cut ? 0.4 : 1.0;
+    rowView.alphaValue = cut ? 0.65 : 1.0;
     if ([rowView isKindOfClass:[HyklTableRowView class]]) {
         HyklDiffStatus status = [self diffStatusForEntry:entry];
-        NSColor *tint = nil;
-        if (self.compareEnabled && status != HYKL_DIFF_SAME) {
-            tint = [[self diffColorForStatus:status] colorWithAlphaComponent:0.14];
-        }
-        HyklThemeManager *theme = [HyklThemeManager shared];
+        BOOL showDiff = self.compareEnabled && status != HYKL_DIFF_SAME;
         HyklTableRowView *hyklRow = (HyklTableRowView *)rowView;
-        hyklRow.tintColor = tint;
-        hyklRow.selectionColor = theme.palette.selectionBackground;
-        hyklRow.selectionRadius = theme.cornerRadius;
+        hyklRow.diffTint = showDiff ? [self diffBackgroundColorForStatus:status] : nil;
+        hyklRow.paneActive = self.isActive;
+        hyklRow.cursorRow = (row == self.cursorRow);
+        hyklRow.multiSelected = [self.markedRows containsIndex:(NSUInteger)row];
         [rowView setNeedsDisplay:YES];
     }
 }
@@ -1342,11 +1686,22 @@ static NSString *HyklFormatDate(int64_t seconds)
     if (self.transientStatus.length > 0) {
         [status appendFormat:@" | %@", self.transientStatus];
     }
-    if (self.pendingPrefix.length > 0) {
-        self.statusField.stringValue = [NSString stringWithFormat:@"[%@] %@", self.pendingPrefix, status];
-    } else {
-        self.statusField.stringValue = status;
+    NSString *prefixToken = self.pendingPrefix.length > 0
+        ? [NSString stringWithFormat:@"[%@] ", self.pendingPrefix]
+        : @"";
+    NSString *display = [prefixToken stringByAppendingString:status];
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
+    NSMutableAttributedString *attributed = [[NSMutableAttributedString alloc] initWithString:display
+        attributes:@{
+            NSFontAttributeName: [ThemeManager monoFont],
+            NSForegroundColorAttributeName: theme.textSecondary
+        }];
+    if (prefixToken.length > 0) {
+        [attributed addAttribute:NSForegroundColorAttributeName
+                           value:theme.accent
+                           range:NSMakeRange(0, prefixToken.length)];
     }
+    self.statusField.attributedStringValue = attributed;
 }
 
 - (NSString *)errorTextForCode:(int)code
@@ -1465,7 +1820,12 @@ static NSString *HyklFormatDate(int64_t seconds)
 
 - (NSImage *)iconForEntry:(const HyklEntry *)entry name:(NSString *)name
 {
-    return [HyklFileIconProvider imageForEntry:entry name:name];
+    if (entry == NULL) {
+        return [[NSImage alloc] initWithSize:NSMakeSize(16.0, 16.0)];
+    }
+    NSString *fullPath = name.length > 0
+        ? [self.currentPath stringByAppendingPathComponent:name] : @"";
+    return [HyklFileIconProvider imageForEntry:entry name:name fullPath:fullPath];
 }
 
 - (NSTableCellView *)tableView:(NSTableView *)tableView
@@ -1477,91 +1837,132 @@ static NSString *HyklFormatDate(int64_t seconds)
         return nil;
     }
     NSString *identifier = tableColumn.identifier;
-    HyklThemeManager *theme = [HyklThemeManager shared];
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
     NSTableCellView *cell = [tableView makeViewWithIdentifier:identifier owner:self];
     if (cell == nil) {
-        cell = [[NSTableCellView alloc] initWithFrame:NSZeroRect];
-        cell.identifier = identifier;
-
-        NSTextField *textField = [NSTextField labelWithString:@""];
-        textField.translatesAutoresizingMaskIntoConstraints = NO;
-        textField.usesSingleLineMode = YES;
-        textField.font = [theme fontOfSize:13.0 weight:NSFontWeightRegular];
         if ([identifier isEqualToString:@"name"]) {
+            HyklNameCellView *nameCell = [[HyklNameCellView alloc] initWithFrame:NSZeroRect];
+            nameCell.identifier = identifier;
+            NSTextField *textField = [NSTextField labelWithString:@""];
+            textField.translatesAutoresizingMaskIntoConstraints = NO;
+            textField.usesSingleLineMode = YES;
+            textField.bezeled = NO;
+            textField.drawsBackground = NO;
+            textField.font = [ThemeManager uiFont];
             textField.lineBreakMode = NSLineBreakByTruncatingMiddle;
-        } else {
-            textField.lineBreakMode = NSLineBreakByTruncatingTail;
-            textField.textColor = theme.palette.textMuted;
-            if ([identifier isEqualToString:@"size"] || [identifier isEqualToString:@"mtime"]) {
-                textField.font = [theme digitFontOfSize:12.0 weight:NSFontWeightRegular];
-            }
-            if ([identifier isEqualToString:@"size"]) {
-                textField.alignment = NSTextAlignmentRight;
-            }
-        }
-        [cell addSubview:textField];
-        cell.textField = textField;
+            [nameCell addSubview:textField];
+            nameCell.textField = textField;
 
-        if ([identifier isEqualToString:@"name"]) {
             NSImageView *imageView = [[NSImageView alloc] initWithFrame:NSZeroRect];
             imageView.translatesAutoresizingMaskIntoConstraints = NO;
             imageView.imageScaling = NSImageScaleProportionallyDown;
-            [cell addSubview:imageView];
-            cell.imageView = imageView;
+            [nameCell addSubview:imageView];
+            nameCell.imageView = imageView;
+
+            HyklDiffBadgeView *badge = [[HyklDiffBadgeView alloc] initWithFrame:NSZeroRect];
+            badge.translatesAutoresizingMaskIntoConstraints = NO;
+            badge.hidden = YES;
+            [nameCell addSubview:badge];
+            nameCell.badgeView = badge;
+            nameCell.textTrailingConstraint =
+                [textField.trailingAnchor constraintEqualToAnchor:badge.leadingAnchor constant:0.0];
             [NSLayoutConstraint activateConstraints:@[
-                [imageView.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor constant:4.0],
-                [imageView.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor],
+                [imageView.leadingAnchor constraintEqualToAnchor:nameCell.leadingAnchor constant:8.0],
+                [imageView.centerYAnchor constraintEqualToAnchor:nameCell.centerYAnchor],
                 [imageView.widthAnchor constraintEqualToConstant:16.0],
                 [imageView.heightAnchor constraintEqualToConstant:16.0],
-                [textField.leadingAnchor constraintEqualToAnchor:imageView.trailingAnchor constant:4.0],
-                [textField.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor constant:-4.0],
-                [textField.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor],
+                [textField.leadingAnchor constraintEqualToAnchor:imageView.trailingAnchor constant:6.0],
+                nameCell.textTrailingConstraint,
+                [textField.centerYAnchor constraintEqualToAnchor:nameCell.centerYAnchor],
+                [badge.trailingAnchor constraintEqualToAnchor:nameCell.trailingAnchor constant:-8.0],
+                [badge.centerYAnchor constraintEqualToAnchor:nameCell.centerYAnchor],
             ]];
+            cell = nameCell;
         } else {
+            cell = [[NSTableCellView alloc] initWithFrame:NSZeroRect];
+            cell.identifier = identifier;
+            NSTextField *textField = [NSTextField labelWithString:@""];
+            textField.translatesAutoresizingMaskIntoConstraints = NO;
+            textField.usesSingleLineMode = YES;
+            textField.bezeled = NO;
+            textField.drawsBackground = NO;
+            textField.font = [ThemeManager monoFont];
+            textField.lineBreakMode = NSLineBreakByTruncatingTail;
+            textField.alignment = NSTextAlignmentRight;
+            textField.textColor = theme.textSecondary;
+            [cell addSubview:textField];
+            cell.textField = textField;
             [NSLayoutConstraint activateConstraints:@[
-                [textField.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor constant:4.0],
-                [textField.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor constant:-4.0],
+                [textField.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor constant:[ThemeManager padX]],
+                [textField.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor constant:-[ThemeManager padX]],
                 [textField.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor],
             ]];
         }
-    }
-    if ([identifier isEqualToString:@"name"]) {
-        cell.textField.font = [theme fontOfSize:13.0 weight:NSFontWeightRegular];
-    } else {
-        cell.textField.font = [theme digitFontOfSize:12.0 weight:NSFontWeightRegular];
-        cell.textField.textColor = theme.palette.textMuted;
     }
 
     NSString *name = [self nameForEntry:entry];
+    NSString *fullPath = name.length > 0
+        ? [self.currentPath stringByAppendingPathComponent:name]
+        : @"";
+    BOOL cut = fullPath.length > 0 && [[FileOpsController sharedController] isPathCut:fullPath];
     if ([identifier isEqualToString:@"name"]) {
+        cell.textField.font = [ThemeManager uiFont];
         HyklDiffStatus diff = [self diffStatusForEntry:entry];
-        if (self.compareEnabled && diff != HYKL_DIFF_SAME) {
-            NSString *label = [self diffLabelForStatus:diff];
-            cell.textField.stringValue = [NSString stringWithFormat:@"%@  [%@]", name, label];
-            cell.textField.textColor = [self diffColorForStatus:diff];
-        } else {
-            cell.textField.stringValue = name;
-            cell.textField.textColor = [HyklThemeManager shared].palette.textPrimary;
+        BOOL showDiff = self.compareEnabled && diff != HYKL_DIFF_SAME;
+        NSColor *nameColor = cut ? theme.textCut : theme.textPrimary;
+        NSMutableAttributedString *attributed = [[NSMutableAttributedString alloc] initWithString:name
+            attributes:@{
+                NSFontAttributeName: [ThemeManager uiFont],
+                NSForegroundColorAttributeName: nameColor
+            }];
+        cell.textField.attributedStringValue = attributed;
+        if ([cell isKindOfClass:[HyklNameCellView class]]) {
+            HyklNameCellView *nameCell = (HyklNameCellView *)cell;
+            if (showDiff) {
+                NSString *badge = [NSString stringWithFormat:@"[%@]", [self diffLabelForStatus:diff]];
+                [nameCell.badgeView configureWithText:badge
+                                           foreground:[self diffColorForStatus:diff]
+                                                 fill:[self diffBackgroundColorForStatus:diff]];
+                nameCell.badgeView.hidden = NO;
+                nameCell.textTrailingConstraint.constant = -6.0;
+            } else {
+                [nameCell.badgeView configureWithText:@"" foreground:nil fill:nil];
+                nameCell.badgeView.hidden = YES;
+                nameCell.textTrailingConstraint.constant = 0.0;
+            }
+            [nameCell setNeedsLayout:YES];
         }
         cell.imageView.image = [self iconForEntry:entry name:name];
-        cell.imageView.contentTintColor = [HyklFileIconProvider tintForEntry:entry name:name];
-    } else if ([identifier isEqualToString:@"size"]) {
-        if (entry->type == HYKL_ENTRY_DIR) {
-            NSDictionary *sizeInfo = [self cachedSizeForEntry:entry name:name];
-            if (sizeInfo != nil) {
-                uint64_t logical = [sizeInfo[@"logical"] unsignedLongLongValue];
-                cell.textField.stringValue = [@"~" stringByAppendingString:HyklFormatByteCount(logical)];
-                cell.textField.textColor = [HyklThemeManager shared].palette.textMuted;
-            } else {
-                cell.textField.stringValue = @"\u2014";
-                cell.textField.textColor = [HyklThemeManager shared].palette.textMuted;
-            }
+        BOOL minimalIcons = ThemeManager.sharedManager.iconStyle == HyklIconStyleMinimal;
+        if (minimalIcons && cut) {
+            cell.imageView.contentTintColor = theme.textCut;
+        } else if (minimalIcons && entry->type == HYKL_ENTRY_DIR) {
+            cell.imageView.contentTintColor = self.isActive ? theme.folderIconActive
+                                                            : theme.folderIconInactive;
+        } else if (minimalIcons) {
+            cell.imageView.contentTintColor = theme.textSecondary;
         } else {
-            cell.textField.stringValue = HyklFormatSize(entry);
-            cell.textField.textColor = [HyklThemeManager shared].palette.textMuted;
+            cell.imageView.contentTintColor = nil;
         }
-    } else if ([identifier isEqualToString:@"mtime"]) {
-        cell.textField.stringValue = HyklFormatDate(entry->mtime_sec);
+    } else {
+        cell.textField.font = [ThemeManager monoFont];
+        cell.textField.alignment = NSTextAlignmentRight;
+        cell.textField.textColor = cut ? theme.textCut : theme.textSecondary;
+        if ([identifier isEqualToString:@"size"]) {
+            if (entry->type == HYKL_ENTRY_DIR) {
+                NSDictionary *sizeInfo = [self cachedSizeForEntry:entry name:name];
+                if (sizeInfo != nil) {
+                    uint64_t logical = [sizeInfo[@"logical"] unsignedLongLongValue];
+                    cell.textField.stringValue = [@"~" stringByAppendingString:HyklFormatByteCount(logical)];
+                } else {
+                    cell.textField.stringValue = @"\u2014";
+                }
+            } else {
+                cell.textField.stringValue = HyklFormatSize(entry);
+            }
+        } else if ([identifier isEqualToString:@"mtime"]) {
+            cell.textField.stringValue = HyklFormatDate(entry->mtime_sec);
+        }
     }
     return cell;
 }
@@ -1609,6 +2010,7 @@ static NSString *HyklFormatDate(int64_t seconds)
     if (self.activeTabIndex < self.tabs.count) {
         self.tabs[self.activeTabIndex].selectedName = [self selectedEntryName];
     }
+    [self updateCutAppearance];
     [self updateStatus];
 }
 
@@ -1747,19 +2149,38 @@ static NSString *HyklFormatDate(int64_t seconds)
 
 - (NSColor *)diffColorForStatus:(HyklDiffStatus)status
 {
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
     switch (status) {
         case HYKL_DIFF_ONLY_HERE:
-            return [NSColor systemOrangeColor];
+            return theme.diffOnlyFg;
         case HYKL_DIFF_NEWER:
-            return [NSColor systemGreenColor];
+            return theme.diffNewFg;
         case HYKL_DIFF_OLDER:
-            return [NSColor systemBlueColor];
+            return theme.diffOldFg;
         case HYKL_DIFF_DIFF_SIZE:
-            return [NSColor systemPurpleColor];
+            return theme.diffSizeFg;
         case HYKL_DIFF_SAME:
-            return [NSColor labelColor];
+            return theme.textSecondary;
     }
-    return [NSColor labelColor];
+    return theme.textSecondary;
+}
+
+- (NSColor *)diffBackgroundColorForStatus:(HyklDiffStatus)status
+{
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
+    switch (status) {
+        case HYKL_DIFF_ONLY_HERE:
+            return theme.diffOnlyBg;
+        case HYKL_DIFF_NEWER:
+            return theme.diffNewBg;
+        case HYKL_DIFF_OLDER:
+            return theme.diffOldBg;
+        case HYKL_DIFF_DIFF_SIZE:
+            return theme.diffSizeBg;
+        case HYKL_DIFF_SAME:
+            return NSColor.clearColor;
+    }
+    return NSColor.clearColor;
 }
 
 - (void)toggleCompareWithOtherPane
@@ -2215,6 +2636,7 @@ static NSString *HyklFormatDate(int64_t seconds)
         if (commandSelector == @selector(cancelOperation:)) {
             self.filterField.stringValue = @"";
             [self reloadTablePreservingSelection];
+            [self hideFilterBar];
             [self focusTable];
             return YES;
         }
@@ -2251,8 +2673,36 @@ static NSString *HyklFormatDate(int64_t seconds)
     [self.pathField selectText:nil];
 }
 
+- (void)showFilterBar
+{
+    if (self.filterBar == nil || self.filterBarHeightConstraint == nil) {
+        return;
+    }
+    BOOL changed = self.filterBar.hidden
+        || self.filterBarHeightConstraint.constant != [ThemeManager filterbarH];
+    self.filterBar.hidden = NO;
+    self.filterBarHeightConstraint.constant = [ThemeManager filterbarH];
+    if (changed) {
+        [self.view layoutSubtreeIfNeeded];
+    }
+}
+
+- (void)hideFilterBar
+{
+    if (self.filterBar == nil || self.filterBarHeightConstraint == nil) {
+        return;
+    }
+    BOOL changed = !self.filterBar.hidden || self.filterBarHeightConstraint.constant != 0.0;
+    self.filterBar.hidden = YES;
+    self.filterBarHeightConstraint.constant = 0.0;
+    if (changed) {
+        [self.view layoutSubtreeIfNeeded];
+    }
+}
+
 - (void)focusFilterField
 {
+    [self showFilterBar];
     NSWindow *window = self.view.window;
     if (window == nil) {
         return;
@@ -2794,6 +3244,7 @@ static NSString *HyklFormatDate(int64_t seconds)
 - (void)handleClipboardChanged:(NSNotification *)notification
 {
     (void)notification;
+    [self.tableView reloadData];
     [self updateCutAppearance];
 }
 
@@ -2802,6 +3253,7 @@ static NSString *HyklFormatDate(int64_t seconds)
     self.pendingPrefix = @"";
     [self clearSelectionState];
     [[FileOpsController sharedController] clearCutState];
+    [self.tableView reloadData];
     [self updateCutAppearance];
     [self updateStatus];
 }

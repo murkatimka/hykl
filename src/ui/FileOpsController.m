@@ -7,6 +7,7 @@
 #import <string.h>
 #import <sys/stat.h>
 
+#import "ThemeManager.h"
 #import "archive.h"
 #import "ops.h"
 
@@ -88,6 +89,8 @@ typedef int (^FileOpBody)(HyklOpControl *control,
                                              control:(HyklOpControl *)control;
 - (void)clearCutState;
 - (void)clearPasteboardAfterCut;
+- (void)applyTheme;
+- (void)themeDidChange:(NSNotification *)notification;
 @end
 
 static NSArray<NSString *> *NormalizedPaths(NSArray<NSString *> *paths)
@@ -225,8 +228,17 @@ static HyklConflictAction FileOpConflictCallback(const char *src, const char *ds
         _currentOperationTitle = @"Operation";
         _activeControl = NULL;
         _operationPaused = NO;
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(themeDidChange:)
+                                                     name:HyklThemeDidChangeNotification
+                                                   object:nil];
     }
     return self;
+}
+
+- (void)dealloc
+{
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
 #pragma mark - Public operations
@@ -619,6 +631,7 @@ static HyklConflictAction FileOpConflictCallback(const char *src, const char *ds
     self.pauseButton.title = @"Pause";
     self.pauseButton.enabled = YES;
     self.cancelButton.enabled = YES;
+    [self applyTheme];
     [self updateQueueLabel];
     if (!self.progressPanel.isVisible) {
         [self.progressPanel center];
@@ -641,6 +654,7 @@ static HyklConflictAction FileOpConflictCallback(const char *src, const char *ds
     if (self.queuedJobs == 0) {
         [self.progressPanel orderOut:nil];
         self.pauseButton.title = @"Pause";
+        [self applyTheme];
     }
     if (rc == 0 && clearCutOnSuccess) {
         [self clearPasteboardAfterCut];
@@ -773,7 +787,50 @@ static HyklConflictAction FileOpConflictCallback(const char *src, const char *ds
     self.queueLabel = queueLabel;
     self.pauseButton = pauseButton;
     self.cancelButton = cancelButton;
+    [self applyTheme];
     [self updateQueueLabel];
+}
+
+- (void)applyTheme
+{
+    if (self.progressPanel == nil) {
+        return;
+    }
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
+    NSFont *smallFont = [ThemeManager uiSmallFont];
+    self.progressPanel.appearance = [NSAppearance appearanceNamed:theme.isDark
+        ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+    self.progressPanel.backgroundColor = theme.windowBg;
+    NSView *content = self.progressPanel.contentView;
+    content.wantsLayer = YES;
+    content.layer.backgroundColor = theme.windowBg.CGColor;
+    self.operationTitleLabel.textColor = theme.textPrimary;
+    self.currentPathLabel.textColor = theme.textSecondary;
+    self.countersLabel.textColor = theme.textPrimary;
+    self.queueLabel.textColor = theme.textSecondary;
+    NSArray<NSButton *> *buttons = @[self.pauseButton, self.cancelButton];
+    for (NSButton *button in buttons) {
+        NSString *title = button.title;
+        button.bordered = NO;
+        button.wantsLayer = YES;
+        button.font = smallFont;
+        button.attributedTitle = [[NSAttributedString alloc] initWithString:title ?: @"" attributes:@{
+            NSFontAttributeName: smallFont,
+            NSForegroundColorAttributeName: theme.textPrimary
+        }];
+        button.contentTintColor = theme.accent;
+        button.layer.backgroundColor = theme.paneActiveBg.CGColor;
+        button.layer.borderColor = theme.hairline.CGColor;
+        button.layer.borderWidth = 1.0;
+        button.layer.cornerRadius = 3.0;
+    }
+    [content setNeedsDisplay:YES];
+}
+
+- (void)themeDidChange:(NSNotification *)notification
+{
+    (void)notification;
+    [self applyTheme];
 }
 
 - (void)pauseButtonClicked:(id)sender
@@ -785,6 +842,7 @@ static HyklConflictAction FileOpConflictCallback(const char *src, const char *ds
     self.operationPaused = !self.operationPaused;
     hykl_op_control_set_paused(self.activeControl, self.operationPaused);
     self.pauseButton.title = self.operationPaused ? @"Resume" : @"Pause";
+    [self applyTheme];
 }
 
 - (void)cancelButtonClicked:(id)sender

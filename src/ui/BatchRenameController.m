@@ -6,6 +6,7 @@
 #import <sys/stat.h>
 
 #import "FileOpsController.h"
+#import "ThemeManager.h"
 #import "power.h"
 
 @interface BatchRenameController () <NSWindowDelegate, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate>
@@ -19,7 +20,10 @@
 @property (nonatomic, strong) NSTextField *startField;
 @property (nonatomic, strong) NSTextField *padLabel;
 @property (nonatomic, strong) NSTextField *padField;
+@property (nonatomic, strong) NSTextField *caseLabel;
 @property (nonatomic, strong) NSPopUpButton *casePopup;
+@property (nonatomic, strong) NSTextField *hintLabel;
+@property (nonatomic, strong) NSScrollView *scrollView;
 @property (nonatomic, strong) NSTableView *tableView;
 @property (nonatomic, strong) NSTextField *statusLabel;
 @property (nonatomic, strong) NSButton *applyButton;
@@ -40,6 +44,8 @@
 - (void)recomputePlan;
 - (void)finishApplyWithResult:(int)rc;
 - (void)showErrorAlertWithMessage:(NSString *)message;
+- (void)applyTheme;
+- (void)themeDidChange:(NSNotification *)notification;
 @end
 
 @implementation BatchRenameController
@@ -53,6 +59,10 @@
         _statuses = [NSMutableArray array];
         _directory = @"";
         _applyQueue = dispatch_queue_create("com.hykl.batchrename.apply", DISPATCH_QUEUE_SERIAL);
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(themeDidChange:)
+                                                     name:HyklThemeDidChangeNotification
+                                                   object:nil];
         [self buildPanel];
     }
     return self;
@@ -60,6 +70,7 @@
 
 - (void)dealloc
 {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
     if (self.applyControlInitialized && self.applyControl != NULL) {
         hykl_op_control_cancel(self.applyControl);
     }
@@ -322,6 +333,9 @@
     self.startField = startField;
     self.padLabel = padLabel;
     self.padField = padField;
+    self.caseLabel = caseLabel;
+    self.hintLabel = hintLabel;
+    self.scrollView = scrollView;
     self.tableView = tableView;
     self.statusLabel = statusLabel;
     self.applyButton = applyButton;
@@ -329,6 +343,92 @@
 
     [self updateFieldAppearance];
     [self updateControlsEnabled];
+    [self applyTheme];
+}
+
+- (void)applyTheme
+{
+    if (self.panel == nil) {
+        return;
+    }
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
+    NSFont *uiFont = [ThemeManager uiFont];
+    NSFont *smallFont = [ThemeManager uiSmallFont];
+    self.panel.appearance = [NSAppearance appearanceNamed:theme.isDark
+        ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+    self.panel.backgroundColor = theme.windowBg;
+    NSView *content = self.panel.contentView;
+    content.wantsLayer = YES;
+    content.layer.backgroundColor = theme.windowBg.CGColor;
+
+    NSArray<NSTextField *> *labels = @[
+        self.findLabel, self.replaceLabel, self.startLabel, self.padLabel, self.caseLabel
+    ];
+    for (NSTextField *label in labels) {
+        label.font = uiFont;
+        label.textColor = theme.textPrimary;
+    }
+    NSArray<NSTextField *> *fields = @[
+        self.findField, self.replaceField, self.startField, self.padField
+    ];
+    for (NSTextField *field in fields) {
+        field.font = uiFont;
+        field.bezeled = NO;
+        field.drawsBackground = YES;
+        field.backgroundColor = theme.filterInputBg;
+        field.textColor = theme.textPrimary;
+        field.focusRingType = NSFocusRingTypeNone;
+        field.wantsLayer = YES;
+        field.layer.borderColor = theme.hairline.CGColor;
+        field.layer.borderWidth = 1.0;
+        field.layer.cornerRadius = 3.0;
+    }
+    self.modePopup.font = smallFont;
+    self.modePopup.contentTintColor = theme.textPrimary;
+    self.casePopup.font = smallFont;
+    self.casePopup.contentTintColor = theme.textPrimary;
+    self.hintLabel.font = smallFont;
+    self.hintLabel.textColor = theme.textSecondary;
+    self.statusLabel.font = smallFont;
+    self.statusLabel.textColor = theme.textSecondary;
+
+    self.scrollView.borderType = NSNoBorder;
+    self.scrollView.drawsBackground = YES;
+    self.scrollView.backgroundColor = theme.paneActiveBg;
+    self.scrollView.contentView.drawsBackground = YES;
+    self.scrollView.contentView.backgroundColor = theme.paneActiveBg;
+    self.scrollView.wantsLayer = YES;
+    self.scrollView.layer.borderColor = theme.hairline.CGColor;
+    self.scrollView.layer.borderWidth = 1.0;
+    self.tableView.backgroundColor = theme.paneActiveBg;
+    self.tableView.usesAlternatingRowBackgroundColors = NO;
+    self.tableView.gridColor = theme.hairlineSubtle;
+
+    NSArray<NSButton *> *buttons = @[self.applyButton, self.closeButton];
+    for (NSButton *button in buttons) {
+        NSAttributedString *existing = button.attributedTitle;
+        NSString *title = existing.length > 0 ? existing.string : button.title;
+        button.bordered = NO;
+        button.wantsLayer = YES;
+        button.font = smallFont;
+        button.attributedTitle = [[NSAttributedString alloc] initWithString:title ?: @"" attributes:@{
+            NSFontAttributeName: smallFont,
+            NSForegroundColorAttributeName: theme.textPrimary
+        }];
+        button.contentTintColor = theme.accent;
+        button.layer.backgroundColor = theme.paneActiveBg.CGColor;
+        button.layer.borderColor = theme.hairline.CGColor;
+        button.layer.borderWidth = 1.0;
+        button.layer.cornerRadius = 3.0;
+    }
+    [self.tableView reloadData];
+    [content setNeedsDisplay:YES];
+}
+
+- (void)themeDidChange:(NSNotification *)notification
+{
+    (void)notification;
+    [self applyTheme];
 }
 
 - (void)showForDirectory:(NSString *)directory names:(NSArray<NSString *> *)names
@@ -702,23 +802,23 @@
     HyklBatchRenameStatus status = (HyklBatchRenameStatus)self.statuses[(NSUInteger)row].integerValue;
     NSString *oldName = self.oldNames[(NSUInteger)row];
     NSString *newName = self.renamedNames[(NSUInteger)row];
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
+    cell.textField.font = [ThemeManager uiFont];
     if ([identifier isEqualToString:@"old"]) {
         cell.textField.stringValue = oldName;
-        cell.textField.textColor = [NSColor labelColor];
+        cell.textField.textColor = theme.textPrimary;
     } else if ([identifier isEqualToString:@"new"]) {
         cell.textField.stringValue = newName;
         cell.textField.textColor = (status == HYKL_BATCH_STATUS_INVALID
                                     || status == HYKL_BATCH_STATUS_COLLISION)
-            ? [NSColor systemRedColor]
-            : (status == HYKL_BATCH_STATUS_OK ? [NSColor systemGreenColor]
-                                                 : [NSColor secondaryLabelColor]);
+            ? theme.diffOldFg
+            : (status == HYKL_BATCH_STATUS_OK ? theme.diffNewFg : theme.textSecondary);
     } else if ([identifier isEqualToString:@"status"]) {
         cell.textField.stringValue = [self statusTextForStatus:status];
         cell.textField.textColor = (status == HYKL_BATCH_STATUS_INVALID
                                     || status == HYKL_BATCH_STATUS_COLLISION)
-            ? [NSColor systemRedColor]
-            : (status == HYKL_BATCH_STATUS_OK ? [NSColor systemGreenColor]
-                                                 : [NSColor secondaryLabelColor]);
+            ? theme.diffOldFg
+            : (status == HYKL_BATCH_STATUS_OK ? theme.diffNewFg : theme.textSecondary);
     }
     return cell;
 }

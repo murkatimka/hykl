@@ -2,10 +2,10 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-@class HyklThemeManager;
+@class HyklTheme;
 
 @interface HyklPaneAppearance : NSObject
-+ (void)applyTheme:(HyklThemeManager *)theme
++ (void)applyTheme:(HyklTheme *)theme
              root:(NSView *)root
             table:(NSTableView *)table
          pathField:(NSTextField *)pathField

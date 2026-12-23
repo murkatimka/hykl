@@ -6,6 +6,7 @@
 #import <sys/stat.h>
 #import <time.h>
 
+#import "ThemeManager.h"
 #import "power.h"
 
 static const uint64_t kSearchBatchIntervalNs = 50000000ULL;
@@ -102,6 +103,7 @@ static NSString *SearchFormatDate(int64_t seconds)
 @property (nonatomic, strong) NSPopUpButton *modePopup;
 @property (nonatomic, strong) NSButton *includeHiddenButton;
 @property (nonatomic, strong) NSButton *stopButton;
+@property (nonatomic, strong) NSScrollView *scrollView;
 @property (nonatomic, strong) SearchTableView *tableView;
 @property (nonatomic, strong) NSTextField *statusLabel;
 @property (nonatomic, strong) NSMutableArray<SearchResultItem *> *results;
@@ -118,6 +120,8 @@ static NSString *SearchFormatDate(int64_t seconds)
 - (void)rebuildSpotlightResults;
 - (void)reloadResultsPreservingSelection;
 - (void)updateStopButton;
+- (void)applyTheme;
+- (void)themeDidChange:(NSNotification *)notification;
 @end
 
 static void SearchWalkCallback(const HyklSearchItem *item, void *ctx)
@@ -173,6 +177,10 @@ static void SearchWalkCallback(const HyklSearchItem *item, void *ctx)
         _rootPath = NSHomeDirectory();
         _query = NULL;
         _generation = 0;
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(themeDidChange:)
+                                                     name:HyklThemeDidChangeNotification
+                                                   object:nil];
         [self buildPanel];
     }
     return self;
@@ -338,10 +346,86 @@ static void SearchWalkCallback(const HyklSearchItem *item, void *ctx)
     self.modePopup = modePopup;
     self.includeHiddenButton = includeHiddenButton;
     self.stopButton = stopButton;
+    self.scrollView = scrollView;
     self.tableView = tableView;
     self.statusLabel = statusLabel;
 
+    [self applyTheme];
     [self updateStopButton];
+}
+
+- (void)applyTheme
+{
+    if (self.panel == nil) {
+        return;
+    }
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
+    NSFont *smallFont = [ThemeManager uiSmallFont];
+    NSFont *uiFont = [ThemeManager uiFont];
+    self.panel.appearance = [NSAppearance appearanceNamed:theme.isDark
+        ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+    self.panel.backgroundColor = theme.windowBg;
+    NSView *content = self.panel.contentView;
+    content.wantsLayer = YES;
+    content.layer.backgroundColor = theme.windowBg.CGColor;
+
+    self.searchField.font = uiFont;
+    self.searchField.textColor = theme.textPrimary;
+    self.searchField.backgroundColor = theme.filterInputBg;
+    self.searchField.drawsBackground = YES;
+    self.searchField.focusRingType = NSFocusRingTypeNone;
+
+    self.rootLabel.font = smallFont;
+    self.rootLabel.textColor = theme.textSecondary;
+    self.modePopup.font = smallFont;
+    self.modePopup.contentTintColor = theme.textPrimary;
+    self.includeHiddenButton.font = smallFont;
+    self.includeHiddenButton.attributedTitle = [[NSAttributedString alloc]
+        initWithString:self.includeHiddenButton.title
+           attributes:@{
+               NSFontAttributeName: smallFont,
+               NSForegroundColorAttributeName: theme.textPrimary
+           }];
+    self.includeHiddenButton.contentTintColor = theme.accent;
+
+    NSAttributedString *stopExisting = self.stopButton.attributedTitle;
+    NSString *stopTitle = stopExisting.length > 0 ? stopExisting.string : self.stopButton.title;
+    self.stopButton.bordered = NO;
+    self.stopButton.wantsLayer = YES;
+    self.stopButton.font = smallFont;
+    self.stopButton.attributedTitle = [[NSAttributedString alloc]
+        initWithString:stopTitle ?: @""
+           attributes:@{
+               NSFontAttributeName: smallFont,
+               NSForegroundColorAttributeName: theme.textPrimary
+           }];
+    self.stopButton.contentTintColor = theme.accent;
+    self.stopButton.layer.backgroundColor = theme.paneActiveBg.CGColor;
+    self.stopButton.layer.borderColor = theme.hairline.CGColor;
+    self.stopButton.layer.borderWidth = 1.0;
+    self.stopButton.layer.cornerRadius = 3.0;
+
+    self.scrollView.borderType = NSNoBorder;
+    self.scrollView.drawsBackground = YES;
+    self.scrollView.backgroundColor = theme.paneActiveBg;
+    self.scrollView.contentView.drawsBackground = YES;
+    self.scrollView.contentView.backgroundColor = theme.paneActiveBg;
+    self.scrollView.wantsLayer = YES;
+    self.scrollView.layer.borderColor = theme.hairline.CGColor;
+    self.scrollView.layer.borderWidth = 1.0;
+    self.tableView.backgroundColor = theme.paneActiveBg;
+    self.tableView.usesAlternatingRowBackgroundColors = NO;
+    self.tableView.gridColor = theme.hairlineSubtle;
+    self.statusLabel.font = smallFont;
+    self.statusLabel.textColor = theme.textSecondary;
+    [self.tableView reloadData];
+    [content setNeedsDisplay:YES];
+}
+
+- (void)themeDidChange:(NSNotification *)notification
+{
+    (void)notification;
+    [self applyTheme];
 }
 
 - (void)showForDirectory:(NSString *)directory
@@ -832,6 +916,10 @@ static void SearchWalkCallback(const HyklSearchItem *item, void *ctx)
     } else if ([identifier isEqualToString:@"modified"]) {
         cell.textField.stringValue = SearchFormatDate(item.mtime);
     }
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
+    cell.textField.font = [ThemeManager uiFont];
+    cell.textField.textColor = ([identifier isEqualToString:@"size"]
+        || [identifier isEqualToString:@"modified"]) ? theme.textSecondary : theme.textPrimary;
     return cell;
 }
 

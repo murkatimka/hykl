@@ -50,6 +50,7 @@
 @property (nonatomic, copy) NSArray<NSString *> *recentPaths;
 @property (nonatomic, copy) NSArray<NSURL *> *pendingOpenURLs;
 @property (nonatomic, copy) NSString *archiveCacheRoot;
+@property (nonatomic, strong, nullable) NSMenu *themeMenu;
 @end
 
 @interface AppDelegate ()
@@ -83,6 +84,10 @@
 - (NSString *)normalizedTransferPath:(NSString *)path;
 - (NSString *)transferTitleForPath:(NSString *)path fallback:(NSString *)fallback;
 - (void)themeDidChange:(NSNotification *)notification;
+- (void)applyCurrentTheme;
+- (void)updateThemeMenu;
+- (void)selectThemeAction:(NSMenuItem *)sender;
+- (void)cycleThemeAction:(id)sender;
 - (NSEvent *)handleMonitoredKeyDown:(NSEvent *)event;
 @end
 
@@ -91,7 +96,8 @@
 - (void)applicationDidFinishLaunching:(NSNotification *)notification
 {
     (void)notification;
-    HyklThemeManager *theme = [HyklThemeManager shared];
+    ThemeManager *themeManager = ThemeManager.sharedManager;
+    HyklTheme *currentTheme = themeManager.currentTheme;
     [self buildMainMenu];
     if (self.pendingOpenURLs == nil) {
         self.pendingOpenURLs = @[];
@@ -115,13 +121,15 @@
     window.title = @"Hykl";
     window.releasedWhenClosed = NO;
     window.minSize = NSMakeSize(700.0, 450.0);
-    window.backgroundColor = theme.palette.bgPrimary;
-    [window applyBorderlessMode:theme.borderlessWindow];
+    window.titlebarAppearsTransparent = YES;
+    window.backgroundColor = currentTheme.titlebarBg;
+    window.appearance = [NSAppearance appearanceNamed:currentTheme.isDark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+    [window applyBorderlessMode:themeManager.borderlessWindow];
     [window center];
 
     NSView *contentView = [[NSView alloc] initWithFrame:contentRect];
     contentView.wantsLayer = YES;
-    contentView.layer.backgroundColor = theme.palette.bgPrimary.CGColor;
+    contentView.layer.backgroundColor = currentTheme.windowBg.CGColor;
     window.contentView = contentView;
 
     PaneViewController *leftPane = [[PaneViewController alloc] initWithInitialPath:NSHomeDirectory()];
@@ -133,7 +141,7 @@
     self.leftPane = leftPane;
     self.rightPane = rightPane;
 
-    PinnedBarView *pinnedBar = [[PinnedBarView alloc] initWithFrame:NSZeroRect themeManager:theme];
+    PinnedBarView *pinnedBar = [[PinnedBarView alloc] initWithFrame:NSZeroRect];
     pinnedBar.translatesAutoresizingMaskIntoConstraints = NO;
     pinnedBar.delegate = self;
     self.pinnedBar = pinnedBar;
@@ -142,7 +150,7 @@
     splitView.translatesAutoresizingMaskIntoConstraints = NO;
     splitView.vertical = YES;
     splitView.dividerStyle = NSSplitViewDividerStyleThin;
-    splitView.separatorColor = theme.palette.separator;
+    splitView.separatorColor = currentTheme.hairline;
     [splitView addArrangedSubview:leftPane.view];
     [splitView addArrangedSubview:rightPane.view];
     [contentView addSubview:pinnedBar];
@@ -163,7 +171,7 @@
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(themeDidChange:)
                                                  name:HyklThemeDidChangeNotification
-                                               object:theme];
+                                               object:nil];
     [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 
@@ -369,6 +377,21 @@
 - (NSEvent *)handleMonitoredKeyDown:(NSEvent *)event
 {
     NSEventModifierFlags modifiers = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    if (self.settingsController.isPresented) {
+        BOOL command = (modifiers & NSEventModifierFlagCommand) != 0;
+        BOOL option = (modifiers & NSEventModifierFlagOption) != 0;
+        BOOL control = (modifiers & NSEventModifierFlagControl) != 0;
+        if (event.keyCode == 53 && !command && !option && !control) {
+            [self.settingsController dismissSettings];
+            return nil;
+        }
+        if (command && !option && !control) {
+            if (event.keyCode == 13 || event.keyCode == 43) {
+                [self.settingsController dismissSettings];
+                return nil;
+            }
+        }
+    }
     if (event.window == self.window
         && (modifiers & NSEventModifierFlagCommand) != 0
         && (modifiers & (NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption)) == 0) {
@@ -460,6 +483,10 @@
 
 - (void)closeWindowAction:(id)sender
 {
+    if (self.settingsController.isPresented) {
+        [self.settingsController dismissSettings];
+        return;
+    }
     if (self.activePane.tabCount > 1) {
         [self.activePane closeCurrentTab];
     } else {
@@ -475,6 +502,10 @@
 
 - (void)closeTabOrWindowAction:(id)sender
 {
+    if (self.settingsController.isPresented) {
+        [self.settingsController dismissSettings];
+        return;
+    }
     [self closeWindowAction:sender];
 }
 
@@ -602,7 +633,13 @@
 - (void)showSettingsPanel
 {
     if (self.settingsController == nil) {
-        self.settingsController = [[SettingsController alloc] init];
+        SettingsController *controller =
+            [[SettingsController alloc] initWithHostView:self.window.contentView];
+        __weak AppDelegate *weakSelf = self;
+        controller.onDismiss = ^{
+            [weakSelf.activePane focusTable];
+        };
+        self.settingsController = controller;
     }
     [self.settingsController showSettings];
 }
@@ -610,6 +647,10 @@
 - (void)settingsAction:(id)sender
 {
     (void)sender;
+    if (self.settingsController.isPresented) {
+        [self.settingsController dismissSettings];
+        return;
+    }
     [self showSettingsPanel];
 }
 
@@ -634,11 +675,11 @@
         NSBeep();
         return;
     }
-    HyklThemeManager *theme = [HyklThemeManager shared];
+    ThemeManager *themeManager = ThemeManager.sharedManager;
     NSString *current = [self normalizedTransferPath:pane.currentPath];
     NSMutableArray<HyklTransferTarget *> *targets = [NSMutableArray array];
     for (NSUInteger slot = 0; slot < 9; slot++) {
-        NSString *path = [theme pinnedPathAtIndex:slot];
+        NSString *path = [themeManager pinnedPathAtIndex:slot];
         NSString *normalized = [self normalizedTransferPath:path];
         if (path.length > 0 && ![normalized isEqualToString:current]) {
             NSString *title = [NSString stringWithFormat:@"[%lu] %@", (unsigned long)(slot + 1),
@@ -704,16 +745,65 @@
     self.recentPaths = recent;
 }
 
+- (void)applyCurrentTheme
+{
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
+    if (self.window != nil) {
+        self.window.titlebarAppearsTransparent = YES;
+        self.window.backgroundColor = theme.titlebarBg;
+        self.window.appearance = [NSAppearance appearanceNamed:theme.isDark
+            ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+        if (self.window.contentView != nil) {
+            self.window.contentView.wantsLayer = YES;
+            self.window.contentView.layer.backgroundColor = theme.windowBg.CGColor;
+        }
+    }
+    if ([self.splitView isKindOfClass:[HyklSplitView class]]) {
+        ((HyklSplitView *)self.splitView).separatorColor = theme.hairline;
+    }
+    [self.splitView setNeedsDisplay:YES];
+}
+
+- (void)updateThemeMenu
+{
+    NSString *current = ThemeManager.sharedManager.currentTheme.identifier;
+    for (NSMenuItem *item in self.themeMenu.itemArray) {
+        if (![item.representedObject isKindOfClass:[NSString class]]) {
+            continue;
+        }
+        item.state = [item.representedObject isEqualToString:current]
+            ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+}
+
 - (void)themeDidChange:(NSNotification *)notification
 {
     (void)notification;
-    HyklThemeManager *theme = [HyklThemeManager shared];
-    [self.window applyBorderlessMode:theme.borderlessWindow];
-    self.window.backgroundColor = theme.palette.bgPrimary;
-    ((HyklSplitView *)self.splitView).separatorColor = theme.palette.separator;
-    [self.splitView setNeedsDisplay:YES];
+    [self.window applyBorderlessMode:ThemeManager.sharedManager.borderlessWindow];
+    [self applyCurrentTheme];
+    [self updateThemeMenu];
     self.pinnedBar.activePath = self.activePane.currentPath ?: @"";
     [self.pinnedBar reloadPinnedPaths];
+}
+
+- (void)selectThemeAction:(NSMenuItem *)sender
+{
+    if ([sender.representedObject isKindOfClass:[NSString class]]) {
+        [ThemeManager.sharedManager selectThemeWithIdentifier:sender.representedObject];
+    }
+}
+
+- (void)cycleThemeAction:(id)sender
+{
+    (void)sender;
+    ThemeManager *manager = ThemeManager.sharedManager;
+    NSArray<HyklTheme *> *themes = manager.allThemes;
+    if (themes.count == 0) {
+        return;
+    }
+    NSUInteger index = [themes indexOfObject:manager.currentTheme];
+    NSUInteger next = index == NSNotFound ? 0 : (index + 1) % themes.count;
+    [manager selectThemeWithIdentifier:themes[next].identifier];
 }
 
 - (void)searchAction:(id)sender
@@ -955,6 +1045,30 @@
     previousTabItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     previousTabItem.target = self;
     [viewMenu addItem:previousTabItem];
+    [viewMenu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *themeMenuItem = [[NSMenuItem alloc] initWithTitle:@"Theme"
+                                                           action:nil
+                                                    keyEquivalent:@""];
+    NSMenu *themeMenu = [[NSMenu alloc] initWithTitle:@"Theme"];
+    for (HyklTheme *theme in ThemeManager.sharedManager.allThemes) {
+        NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:theme.displayName
+                                                      action:@selector(selectThemeAction:)
+                                               keyEquivalent:@""];
+        item.target = self;
+        item.representedObject = theme.identifier;
+        [themeMenu addItem:item];
+    }
+    [themeMenu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *cycleThemeItem = [[NSMenuItem alloc] initWithTitle:@"Cycle Theme"
+                                                            action:@selector(cycleThemeAction:)
+                                                     keyEquivalent:@"t"];
+    cycleThemeItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    cycleThemeItem.target = self;
+    [themeMenu addItem:cycleThemeItem];
+    themeMenuItem.submenu = themeMenu;
+    [viewMenu addItem:themeMenuItem];
+    self.themeMenu = themeMenu;
+    [self updateThemeMenu];
     viewMenuItem.submenu = viewMenu;
 
     NSMenuItem *goMenuItem = [[NSMenuItem alloc] initWithTitle:@"Go"

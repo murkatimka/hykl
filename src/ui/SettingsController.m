@@ -2,333 +2,1000 @@
 
 #import "ThemeManager.h"
 
-#import <math.h>
-
-static NSString *HexFromColorForSettings(NSColor *color);
-
-static NSArray<NSString *> *SettingsTokens(void)
-{
-    return @[@"bg_primary", @"bg_secondary", @"bg_active_pane", @"text_primary",
-             @"text_muted", @"accent", @"selection_bg", @"separator"];
-}
-
-static NSArray<NSString *> *SettingsLabels(void)
-{
-    return @[@"Background", @"Surface", @"Active Pane", @"Text", @"Muted",
-             @"Accent", @"Selection", @"Separator"];
-}
-
-@interface SettingsController () <NSWindowDelegate, NSTextFieldDelegate>
-@property (nonatomic, strong, nullable) NSPanel *panel;
-@property (nonatomic, strong) NSMutableDictionary<NSString *, NSColorWell *> *colorWells;
-@property (nonatomic, strong) NSMutableDictionary<NSString *, NSTextField *> *hexFields;
-@property (nonatomic, strong) NSMutableArray<NSTextField *> *pinFields;
-@property (nonatomic, strong) NSPopUpButton *presetPopup;
-@property (nonatomic, strong) NSSegmentedControl *cornerSegments;
-@property (nonatomic, strong) NSSegmentedControl *densitySegments;
-@property (nonatomic, strong) NSSegmentedControl *typeSegments;
-@property (nonatomic, strong) NSButton *borderlessCheckbox;
+@interface HyklThemeOptionView : NSControl
+@property (nonatomic, strong) HyklTheme *theme;
+@property (nonatomic, assign) BOOL selected;
+- (instancetype)initWithTheme:(HyklTheme *)theme target:(id)target action:(SEL)action;
 @end
 
-@implementation SettingsController
+@implementation HyklThemeOptionView
 
-- (instancetype)init
+- (instancetype)initWithTheme:(HyklTheme *)theme target:(id)target action:(SEL)action
 {
-    self = [super init];
+    self = [super initWithFrame:NSZeroRect];
     if (self != nil) {
-        _colorWells = [NSMutableDictionary dictionary];
-        _hexFields = [NSMutableDictionary dictionary];
-        _pinFields = [NSMutableArray arrayWithCapacity:9];
+        _theme = theme;
+        self.target = target;
+        self.action = action;
+        self.enabled = YES;
     }
     return self;
 }
 
-- (void)buildPanelIfNeeded
+- (BOOL)isFlipped
 {
-    if (self.panel != nil) {
+    return YES;
+}
+
+- (BOOL)acceptsFirstResponder
+{
+    return YES;
+}
+
+- (void)setSelected:(BOOL)selected
+{
+    if (_selected != selected) {
+        _selected = selected;
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)drawRect:(NSRect)dirtyRect
+{
+    (void)dirtyRect;
+    HyklTheme *theme = self.theme;
+    HyklTheme *current = ThemeManager.sharedManager.currentTheme;
+    NSRect bounds = NSInsetRect(self.bounds, 1.0, 1.0);
+    NSBezierPath *background = [NSBezierPath bezierPathWithRoundedRect:bounds
+                                                               xRadius:4.0
+                                                               yRadius:4.0];
+    [theme.paneActiveBg setFill];
+    [background fill];
+    [background setLineWidth:self.selected ? 2.0 : 1.0];
+    [(self.selected ? current.accent : current.hairline) setStroke];
+    [background stroke];
+
+    NSString *kind = theme.isDark ? @"Dark" : @"Light";
+    NSDictionary<NSAttributedStringKey, id> *kindAttributes = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:10.0 weight:NSFontWeightRegular],
+        NSForegroundColorAttributeName: theme.textMuted
+    };
+    NSSize kindSize = [kind sizeWithAttributes:kindAttributes];
+    CGFloat width = NSWidth(self.bounds);
+    [kind drawAtPoint:NSMakePoint(width - 12.0 - kindSize.width, 12.0)
+       withAttributes:kindAttributes];
+
+    NSDictionary<NSAttributedStringKey, id> *titleAttributes = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: theme.textPrimary
+    };
+    NSRect titleRect = NSMakeRect(12.0, 9.0, width - 24.0 - kindSize.width - 8.0, 17.0);
+    [theme.displayName drawInRect:titleRect withAttributes:titleAttributes];
+
+    NSArray<NSColor *> *swatches = @[
+        theme.paneActiveBg, theme.accent, theme.folderIconActive, theme.textPrimary
+    ];
+    CGFloat x = 12.0;
+    for (NSColor *color in swatches) {
+        NSRect swatchRect = NSMakeRect(x, 36.0, 18.0, 18.0);
+        NSBezierPath *swatch = [NSBezierPath bezierPathWithRoundedRect:swatchRect
+                                                               xRadius:3.0
+                                                               yRadius:3.0];
+        [color setFill];
+        [swatch fill];
+        [theme.hairline setStroke];
+        [swatch setLineWidth:1.0];
+        [swatch stroke];
+        x += 23.0;
+    }
+}
+
+- (void)mouseDown:(NSEvent *)event
+{
+    (void)event;
+    if (self.action != NULL && self.target != nil) {
+        [self sendAction:self.action to:self.target];
+    }
+}
+
+@end
+
+@interface HyklSettingsFlippedView : NSView
+@end
+
+@implementation HyklSettingsFlippedView
+- (BOOL)isFlipped
+{
+    return YES;
+}
+@end
+
+@interface HyklSettingsBackdropView : NSView
+@property (nonatomic, weak, nullable) NSView *cardView;
+@property (nonatomic, assign) CGFloat tintAlpha;
+@property (nonatomic, copy, nullable) void (^mouseMovedHandler)(NSPoint pointInBackdrop);
+@property (nonatomic, copy, nullable) void (^mouseExitedHandler)(void);
+@property (nonatomic, copy, nullable) void (^dismissHandler)(void);
+@property (nonatomic, strong, nullable) NSTrackingArea *trackingArea;
+@end
+
+@implementation HyklSettingsBackdropView
+
+- (instancetype)initWithFrame:(NSRect)frame
+{
+    self = [super initWithFrame:frame];
+    if (self != nil) {
+        self.wantsLayer = YES;
+        _tintAlpha = 0.35;
+        self.layer.backgroundColor = [NSColor colorWithWhite:0.0 alpha:_tintAlpha].CGColor;
+    }
+    return self;
+}
+
+- (void)setTintAlpha:(CGFloat)tintAlpha
+{
+    _tintAlpha = tintAlpha;
+    self.layer.backgroundColor = [NSColor colorWithWhite:0.0 alpha:tintAlpha].CGColor;
+}
+
+- (void)updateTrackingAreas
+{
+    [super updateTrackingAreas];
+    if (self.trackingArea != nil) {
+        [self removeTrackingArea:self.trackingArea];
+    }
+    NSTrackingAreaOptions options = NSTrackingMouseMoved
+                                  | NSTrackingMouseEnteredAndExited
+                                  | NSTrackingActiveInKeyWindow
+                                  | NSTrackingInVisibleRect;
+    self.trackingArea = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+                                                     options:options
+                                                       owner:self
+                                                    userInfo:nil];
+    [self addTrackingArea:self.trackingArea];
+}
+
+- (void)notifyMouseLocation:(NSEvent *)event
+{
+    if (self.mouseMovedHandler == nil) {
         return;
     }
-    NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0.0, 0.0, 660.0, 670.0)
-                                                styleMask:NSWindowStyleMaskTitled
-                                                          | NSWindowStyleMaskClosable
-                                                          | NSWindowStyleMaskUtilityWindow
-                                                          | NSWindowStyleMaskResizable
-                                                  backing:NSBackingStoreBuffered
-                                                    defer:NO];
-    panel.title = @"Hykl Settings";
-    panel.releasedWhenClosed = NO;
-    panel.delegate = self;
-    panel.minSize = NSMakeSize(600.0, 540.0);
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    self.mouseMovedHandler(point);
+}
 
-    NSView *content = [[NSView alloc] initWithFrame:NSZeroRect];
-    panel.contentView = content;
+- (void)mouseMoved:(NSEvent *)event
+{
+    [self notifyMouseLocation:event];
+}
+
+- (void)mouseEntered:(NSEvent *)event
+{
+    [self notifyMouseLocation:event];
+}
+
+- (void)mouseExited:(NSEvent *)event
+{
+    (void)event;
+    if (self.mouseExitedHandler != nil) {
+        self.mouseExitedHandler();
+    }
+}
+
+- (void)mouseDown:(NSEvent *)event
+{
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    if (self.cardView != nil && NSPointInRect(point, self.cardView.frame)) {
+        return;
+    }
+    if (self.dismissHandler != nil) {
+        self.dismissHandler();
+    }
+}
+
+- (BOOL)acceptsFirstResponder
+{
+    return YES;
+}
+
+@end
+
+@interface HyklSettingsCardView : NSView
+@end
+
+@implementation HyklSettingsCardView
+- (void)mouseDown:(NSEvent *)event
+{
+    (void)event;
+}
+@end
+
+@interface SettingsController () <NSTextFieldDelegate>
+@property (nonatomic, weak, nullable) NSView *hostView;
+@property (nonatomic, strong, nullable) HyklSettingsBackdropView *backdropView;
+@property (nonatomic, strong, nullable) HyklSettingsCardView *cardView;
+@property (nonatomic, strong, nullable) NSView *contentView;
+@property (nonatomic, assign, readwrite, getter=isPresented) BOOL presented;
+@property (nonatomic, assign) BOOL hasEnteredCard;
+@property (nonatomic, strong) NSSegmentedControl *sectionControl;
+@property (nonatomic, strong) NSView *appearanceSection;
+@property (nonatomic, strong) NSView *generalSection;
+@property (nonatomic, strong) NSView *pinnedSection;
+@property (nonatomic, strong) NSMutableArray<HyklThemeOptionView *> *themeOptions;
+@property (nonatomic, strong) NSMutableArray<NSTextField *> *primaryLabels;
+@property (nonatomic, strong) NSMutableArray<NSTextField *> *secondaryLabels;
+@property (nonatomic, strong) NSMutableArray<NSTextField *> *inputFields;
+@property (nonatomic, strong) NSMutableArray<NSButton *> *flatButtons;
+@property (nonatomic, strong) NSMutableArray<NSTextField *> *pinFields;
+@property (nonatomic, strong) NSSegmentedControl *cornerSegments;
+@property (nonatomic, strong) NSSegmentedControl *densitySegments;
+@property (nonatomic, strong) NSSegmentedControl *iconStyleSegments;
+@property (nonatomic, strong) NSSegmentedControl *typeSegments;
+@property (nonatomic, strong) NSButton *borderlessCheckbox;
+@property (nonatomic, strong) NSTextField *terminalField;
+@property (nonatomic, assign) NSInteger activePinIndex;
+
+- (void)buildOverlayIfNeeded;
+- (void)buildAppearanceSection;
+- (void)buildGeneralSection;
+- (void)buildPinnedSection;
+- (void)refreshControls;
+- (void)applyTheme;
+- (void)updatePreviewAtPoint:(NSPoint)pointInBackdrop;
+- (NSTextField *)labelWithString:(NSString *)string font:(NSFont *)font primary:(BOOL)primary;
+- (NSTextField *)inputFieldWithPlaceholder:(NSString *)placeholder;
+- (NSStackView *)formRowWithLabel:(NSString *)title control:(NSView *)control;
+- (NSButton *)flatButtonWithTitle:(NSString *)title action:(SEL)action;
+- (void)themeOptionClicked:(HyklThemeOptionView *)sender;
+- (void)sectionChanged:(NSSegmentedControl *)sender;
+- (void)cornersChanged:(NSSegmentedControl *)sender;
+- (void)densityChanged:(NSSegmentedControl *)sender;
+- (void)iconStyleChanged:(NSSegmentedControl *)sender;
+- (void)typographyChanged:(NSSegmentedControl *)sender;
+- (void)borderlessChanged:(NSButton *)sender;
+- (void)terminalFieldAction:(NSTextField *)sender;
+- (void)pinFieldAction:(NSTextField *)sender;
+- (void)addPinAction:(id)sender;
+- (void)removePinAction:(id)sender;
+- (void)resetAction:(id)sender;
+@end
+
+@implementation SettingsController
+
+- (instancetype)initWithHostView:(NSView *)hostView
+{
+    self = [super init];
+    if (self != nil) {
+        _hostView = hostView;
+        _presented = NO;
+        _themeOptions = [NSMutableArray array];
+        _primaryLabels = [NSMutableArray array];
+        _secondaryLabels = [NSMutableArray array];
+        _inputFields = [NSMutableArray array];
+        _flatButtons = [NSMutableArray array];
+        _pinFields = [NSMutableArray arrayWithCapacity:9];
+        _activePinIndex = 0;
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(themeDidChange:)
+                                                     name:HyklThemeDidChangeNotification
+                                                   object:nil];
+    }
+    return self;
+}
+
+- (void)dealloc
+{
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (NSTextField *)labelWithString:(NSString *)string font:(NSFont *)font primary:(BOOL)primary
+{
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
+    NSTextField *label = [NSTextField labelWithString:string];
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+    label.font = font;
+    label.textColor = primary ? theme.textPrimary : theme.textSecondary;
+    [(primary ? self.primaryLabels : self.secondaryLabels) addObject:label];
+    return label;
+}
+
+- (NSTextField *)inputFieldWithPlaceholder:(NSString *)placeholder
+{
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
+    NSTextField *field = [[NSTextField alloc] initWithFrame:NSZeroRect];
+    field.translatesAutoresizingMaskIntoConstraints = NO;
+    field.placeholderString = placeholder;
+    field.delegate = self;
+    field.bezeled = NO;
+    field.drawsBackground = YES;
+    field.focusRingType = NSFocusRingTypeNone;
+    field.font = [ThemeManager uiSmallFont];
+    field.textColor = theme.textPrimary;
+    field.backgroundColor = theme.filterInputBg;
+    field.wantsLayer = YES;
+    field.layer.borderColor = theme.hairline.CGColor;
+    field.layer.borderWidth = 1.0;
+    field.layer.cornerRadius = 3.0;
+    [self.inputFields addObject:field];
+    return field;
+}
+
+- (NSStackView *)formRowWithLabel:(NSString *)title control:(NSView *)control
+{
+    NSTextField *label = [self labelWithString:title font:[ThemeManager uiFont] primary:YES];
+    [label.widthAnchor constraintEqualToConstant:120.0].active = YES;
+    control.translatesAutoresizingMaskIntoConstraints = NO;
+    NSStackView *row = [[NSStackView alloc] initWithFrame:NSZeroRect];
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    row.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    row.alignment = NSLayoutAttributeCenterY;
+    row.spacing = 12.0;
+    [row addArrangedSubview:label];
+    [row addArrangedSubview:control];
+    return row;
+}
+
+- (NSButton *)flatButtonWithTitle:(NSString *)title action:(SEL)action
+{
+    NSButton *button = [NSButton buttonWithTitle:title target:self action:action];
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    button.bordered = NO;
+    button.wantsLayer = YES;
+    button.font = [ThemeManager uiSmallFont];
+    [self.flatButtons addObject:button];
+    return button;
+}
+
+- (void)buildOverlayIfNeeded
+{
+    if (self.backdropView != nil) {
+        return;
+    }
+    NSView *host = self.hostView;
+    if (host == nil) {
+        return;
+    }
+    HyklSettingsBackdropView *backdrop =
+        [[HyklSettingsBackdropView alloc] initWithFrame:NSZeroRect];
+    backdrop.translatesAutoresizingMaskIntoConstraints = NO;
+    backdrop.hidden = YES;
+    self.backdropView = backdrop;
+    __weak SettingsController *weakSelf = self;
+    backdrop.mouseMovedHandler = ^(NSPoint pointInBackdrop) {
+        [weakSelf updatePreviewAtPoint:pointInBackdrop];
+    };
+    backdrop.mouseExitedHandler = ^{
+        [weakSelf updatePreviewAtPoint:NSMakePoint(-10000.0, -10000.0)];
+    };
+    backdrop.dismissHandler = ^{
+        [weakSelf dismissSettings];
+    };
+    [host addSubview:backdrop positioned:NSWindowAbove relativeTo:nil];
+    [NSLayoutConstraint activateConstraints:@[
+        [backdrop.leadingAnchor constraintEqualToAnchor:host.leadingAnchor],
+        [backdrop.trailingAnchor constraintEqualToAnchor:host.trailingAnchor],
+        [backdrop.topAnchor constraintEqualToAnchor:host.topAnchor],
+        [backdrop.bottomAnchor constraintEqualToAnchor:host.bottomAnchor],
+    ]];
+
+    HyklSettingsCardView *card = [[HyklSettingsCardView alloc] initWithFrame:NSZeroRect];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.wantsLayer = YES;
+    [backdrop addSubview:card];
+    self.cardView = card;
+    self.contentView = card;
+    backdrop.cardView = card;
+    [NSLayoutConstraint activateConstraints:@[
+        [card.centerXAnchor constraintEqualToAnchor:backdrop.centerXAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:backdrop.centerYAnchor],
+        [card.widthAnchor constraintEqualToConstant:520.0],
+        [card.heightAnchor constraintEqualToConstant:440.0],
+    ]];
+
+    NSSegmentedControl *sections = [NSSegmentedControl
+        segmentedControlWithLabels:@[@"Appearance", @"General", @"Pinned Folders"]
+                      trackingMode:NSSegmentSwitchTrackingSelectOne
+                            target:self
+                            action:@selector(sectionChanged:)];
+    sections.translatesAutoresizingMaskIntoConstraints = NO;
+    sections.selectedSegment = 0;
+    sections.font = [ThemeManager uiSmallFont];
+    [card addSubview:sections];
+    self.sectionControl = sections;
+
+    NSView *container = [[NSView alloc] initWithFrame:NSZeroRect];
+    container.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:container];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [sections.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
+        [sections.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+        [sections.topAnchor constraintEqualToAnchor:card.topAnchor constant:16.0],
+        [sections.heightAnchor constraintEqualToConstant:26.0],
+        [container.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
+        [container.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+        [container.topAnchor constraintEqualToAnchor:sections.bottomAnchor constant:12.0],
+        [container.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16.0],
+    ]];
+
+    self.appearanceSection = [[NSView alloc] initWithFrame:NSZeroRect];
+    self.generalSection = [[NSView alloc] initWithFrame:NSZeroRect];
+    self.pinnedSection = [[NSView alloc] initWithFrame:NSZeroRect];
+    NSArray<NSView *> *sectionsViews = @[
+        self.appearanceSection, self.generalSection, self.pinnedSection
+    ];
+    for (NSView *section in sectionsViews) {
+        section.translatesAutoresizingMaskIntoConstraints = NO;
+        [container addSubview:section];
+        [NSLayoutConstraint activateConstraints:@[
+            [section.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
+            [section.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
+            [section.topAnchor constraintEqualToAnchor:container.topAnchor],
+            [section.bottomAnchor constraintEqualToAnchor:container.bottomAnchor],
+        ]];
+    }
+
+    [self buildAppearanceSection];
+    [self buildGeneralSection];
+    [self buildPinnedSection];
+    [self sectionChanged:sections];
+    [self applyTheme];
+    [self refreshControls];
+}
+
+- (void)buildAppearanceSection
+{
+    NSView *section = self.appearanceSection;
+    NSTextField *title = [self labelWithString:@"Appearance"
+                                          font:[NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold]
+                                       primary:YES];
+    NSTextField *subtitle = [self labelWithString:@"Choose a theme. Changes preview live across Hykl."
+                                             font:[ThemeManager uiSmallFont]
+                                          primary:NO];
+    [section addSubview:title];
+    [section addSubview:subtitle];
+
     NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
     scroll.translatesAutoresizingMaskIntoConstraints = NO;
     scroll.hasVerticalScroller = YES;
+    scroll.hasHorizontalScroller = NO;
+    scroll.autohidesScrollers = YES;
     scroll.borderType = NSNoBorder;
-    NSView *document = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 610, 900)];
-    document.translatesAutoresizingMaskIntoConstraints = NO;
-    scroll.documentView = document;
-    [content addSubview:scroll];
+    scroll.drawsBackground = NO;
+    [section addSubview:scroll];
+
     [NSLayoutConstraint activateConstraints:@[
-        [scroll.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:10.0],
-        [scroll.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-10.0],
-        [scroll.topAnchor constraintEqualToAnchor:content.topAnchor constant:10.0],
-        [scroll.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-10.0],
-        [document.widthAnchor constraintEqualToAnchor:scroll.contentView.widthAnchor],
-        [document.heightAnchor constraintGreaterThanOrEqualToConstant:900.0],
+        [title.leadingAnchor constraintEqualToAnchor:section.leadingAnchor],
+        [title.topAnchor constraintEqualToAnchor:section.topAnchor],
+        [subtitle.leadingAnchor constraintEqualToAnchor:section.leadingAnchor],
+        [subtitle.trailingAnchor constraintLessThanOrEqualToAnchor:section.trailingAnchor],
+        [subtitle.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:4.0],
+        [scroll.leadingAnchor constraintEqualToAnchor:section.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:section.trailingAnchor],
+        [scroll.topAnchor constraintEqualToAnchor:subtitle.bottomAnchor constant:10.0],
+        [scroll.bottomAnchor constraintEqualToAnchor:section.bottomAnchor],
     ]];
 
-    NSTextField *presetLabel = [NSTextField labelWithString:@"Theme Preset"];
-    presetLabel.frame = NSMakeRect(12, 852, 130, 24);
-    presetLabel.font = [NSFont boldSystemFontOfSize:12.0];
-    [document addSubview:presetLabel];
-    NSPopUpButton *preset = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(150, 849, 240, 28)
-                                                       pullsDown:NO];
-    NSArray<NSString *> *titles = @[@"System", @"Carbon", @"Nord", @"Gruvbox", @"Paper", @"Custom"];
-    NSArray<NSString *> *keys = @[@"system", @"carbon", @"nord", @"gruvbox", @"paper", @"custom"];
-    for (NSUInteger i = 0; i < titles.count; i++) {
-        [preset addItemWithTitle:titles[i]];
-        preset.lastItem.representedObject = keys[i];
+    NSArray<HyklTheme *> *themes = ThemeManager.sharedManager.allThemes;
+    const CGFloat documentWidth = 488.0;
+    const CGFloat cardWidth = 239.0;
+    const CGFloat cardHeight = 72.0;
+    const CGFloat gap = 10.0;
+    NSUInteger rows = (themes.count + 1) / 2;
+    CGFloat documentHeight = rows > 0 ? (CGFloat)rows * (cardHeight + gap) - gap : 0.0;
+    HyklSettingsFlippedView *document =
+        [[HyklSettingsFlippedView alloc] initWithFrame:NSMakeRect(0.0, 0.0, documentWidth, documentHeight)];
+    for (NSUInteger index = 0; index < themes.count; index++) {
+        HyklTheme *theme = themes[index];
+        HyklThemeOptionView *option = [[HyklThemeOptionView alloc] initWithTheme:theme
+                                                                          target:self
+                                                                          action:@selector(themeOptionClicked:)];
+        NSUInteger column = index % 2;
+        NSUInteger row = index / 2;
+        option.frame = NSMakeRect((CGFloat)column * (cardWidth + gap),
+                                  (CGFloat)row * (cardHeight + gap),
+                                  cardWidth,
+                                  cardHeight);
+        [document addSubview:option];
+        [self.themeOptions addObject:option];
     }
-    preset.target = self;
-    preset.action = @selector(presetChanged:);
-    [document addSubview:preset];
-    self.presetPopup = preset;
+    scroll.documentView = document;
+}
 
-    NSTextField *colorsHeader = [NSTextField labelWithString:@"Palette"];
-    colorsHeader.frame = NSMakeRect(12, 813, 130, 24);
-    colorsHeader.font = [NSFont boldSystemFontOfSize:12.0];
-    [document addSubview:colorsHeader];
-    NSArray<NSString *> *tokens = SettingsTokens();
-    NSArray<NSString *> *labels = SettingsLabels();
-    for (NSUInteger i = 0; i < tokens.count; i++) {
-        CGFloat y = 779.0 - (CGFloat)i * 36.0;
-        NSTextField *label = [NSTextField labelWithString:labels[i]];
-        label.frame = NSMakeRect(12, y, 132, 25);
-        [document addSubview:label];
-        NSColorWell *well = [[NSColorWell alloc] initWithFrame:NSMakeRect(150, y - 1, 42, 27)];
-        well.tag = (NSInteger)i;
-        well.target = self;
-        well.action = @selector(colorWellChanged:);
-        [document addSubview:well];
-        self.colorWells[tokens[i]] = well;
-        NSTextField *hex = [[NSTextField alloc] initWithFrame:NSMakeRect(204, y, 110, 24)];
-        hex.font = [NSFont monospacedSystemFontOfSize:12.0 weight:NSFontWeightRegular];
-        hex.delegate = self;
-        hex.identifier = tokens[i];
-        hex.target = self;
-        hex.action = @selector(hexFieldAction:);
-        [document addSubview:hex];
-        self.hexFields[tokens[i]] = hex;
-    }
+- (void)buildGeneralSection
+{
+    NSView *section = self.generalSection;
+    NSTextField *title = [self labelWithString:@"General"
+                                          font:[NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold]
+                                       primary:YES];
+    [section addSubview:title];
 
-    NSTextField *geometryHeader = [NSTextField labelWithString:@"Geometry & Typography"];
-    geometryHeader.frame = NSMakeRect(340, 813, 240, 24);
-    geometryHeader.font = [NSFont boldSystemFontOfSize:12.0];
-    [document addSubview:geometryHeader];
-
-    NSTextField *cornerLabel = [NSTextField labelWithString:@"Corners"];
-    cornerLabel.frame = NSMakeRect(340, 779, 86, 24);
-    [document addSubview:cornerLabel];
-    NSSegmentedControl *corners = [NSSegmentedControl segmentedControlWithLabels:@[@"Square 0px", @"Subtle 4px", @"macOS 8px"]
-                                                                           trackingMode:NSSegmentSwitchTrackingSelectOne
-                                                                                 target:self
-                                                                                 action:@selector(cornersChanged:)];
-    corners.frame = NSMakeRect(430, 776, 200, 28);
-    [document addSubview:corners];
+    NSSegmentedControl *corners = [NSSegmentedControl
+        segmentedControlWithLabels:@[@"Sharp", @"Subtle", @"Rounded"]
+                      trackingMode:NSSegmentSwitchTrackingSelectOne
+                            target:self
+                            action:@selector(cornersChanged:)];
+    corners.font = [ThemeManager uiSmallFont];
+    [corners.heightAnchor constraintEqualToConstant:24.0].active = YES;
+    [corners.widthAnchor constraintEqualToConstant:340.0].active = YES;
     self.cornerSegments = corners;
 
-    NSTextField *densityLabel = [NSTextField labelWithString:@"Density"];
-    densityLabel.frame = NSMakeRect(340, 737, 86, 24);
-    [document addSubview:densityLabel];
-    NSSegmentedControl *density = [NSSegmentedControl segmentedControlWithLabels:@[@"Compact", @"Balanced", @"Comfortable"]
-                                                                           trackingMode:NSSegmentSwitchTrackingSelectOne
-                                                                                 target:self
-                                                                                 action:@selector(densityChanged:)];
-    density.frame = NSMakeRect(430, 734, 200, 28);
-    [document addSubview:density];
+    NSSegmentedControl *density = [NSSegmentedControl
+        segmentedControlWithLabels:@[@"Compact", @"Balanced", @"Comfortable"]
+                      trackingMode:NSSegmentSwitchTrackingSelectOne
+                            target:self
+                            action:@selector(densityChanged:)];
+    density.font = [ThemeManager uiSmallFont];
+    [density.heightAnchor constraintEqualToConstant:24.0].active = YES;
+    [density.widthAnchor constraintEqualToConstant:340.0].active = YES;
     self.densitySegments = density;
 
-    NSTextField *typeLabel = [NSTextField labelWithString:@"Typography"];
-    typeLabel.frame = NSMakeRect(340, 695, 86, 24);
-    [document addSubview:typeLabel];
-    NSSegmentedControl *type = [NSSegmentedControl segmentedControlWithLabels:@[@"System", @"Mono"]
-                                                                         trackingMode:NSSegmentSwitchTrackingSelectOne
-                                                                               target:self
-                                                                               action:@selector(typographyChanged:)];
-    type.frame = NSMakeRect(430, 692, 200, 28);
-    [document addSubview:type];
+    NSSegmentedControl *iconStyle = [NSSegmentedControl
+        segmentedControlWithLabels:@[@"System", @"Minimal"]
+                      trackingMode:NSSegmentSwitchTrackingSelectOne
+                            target:self
+                            action:@selector(iconStyleChanged:)];
+    iconStyle.font = [ThemeManager uiSmallFont];
+    [iconStyle.heightAnchor constraintEqualToConstant:24.0].active = YES;
+    [iconStyle.widthAnchor constraintEqualToConstant:340.0].active = YES;
+    self.iconStyleSegments = iconStyle;
+
+    NSSegmentedControl *type = [NSSegmentedControl
+        segmentedControlWithLabels:@[@"System", @"Mono", @"Rounded"]
+                      trackingMode:NSSegmentSwitchTrackingSelectOne
+                            target:self
+                            action:@selector(typographyChanged:)];
+    type.font = [ThemeManager uiSmallFont];
+    [type.heightAnchor constraintEqualToConstant:24.0].active = YES;
+    [type.widthAnchor constraintEqualToConstant:340.0].active = YES;
     self.typeSegments = type;
+
+    NSTextField *terminal = [self inputFieldWithPlaceholder:@"Automatic (Terminal / Alacritty)"];
+    terminal.identifier = @"terminal";
+    terminal.target = self;
+    terminal.action = @selector(terminalFieldAction:);
+    [terminal.heightAnchor constraintEqualToConstant:24.0].active = YES;
+    [terminal.widthAnchor constraintEqualToConstant:356.0].active = YES;
+    self.terminalField = terminal;
 
     NSButton *borderless = [NSButton checkboxWithTitle:@"Borderless outer window (0px frame)"
                                                   target:self
                                                   action:@selector(borderlessChanged:)];
-    borderless.frame = NSMakeRect(340, 646, 290, 24);
-    [document addSubview:borderless];
+    borderless.translatesAutoresizingMaskIntoConstraints = NO;
     self.borderlessCheckbox = borderless;
-    NSTextField *borderlessNote = [NSTextField labelWithString:@"Uses NSWindowStyleMaskBorderless; tiling WMs may need a rule."];
-    borderlessNote.frame = NSMakeRect(340, 621, 300, 32);
-    borderlessNote.font = [NSFont systemFontOfSize:10.0];
-    borderlessNote.textColor = [NSColor secondaryLabelColor];
-    borderlessNote.lineBreakMode = NSLineBreakByWordWrapping;
-    [document addSubview:borderlessNote];
 
-    NSTextField *pinsHeader = [NSTextField labelWithString:@"Pinned Directories 1–9"];
-    pinsHeader.frame = NSMakeRect(12, 466, 240, 24);
-    pinsHeader.font = [NSFont boldSystemFontOfSize:12.0];
-    [document addSubview:pinsHeader];
-    for (NSUInteger i = 0; i < 9; i++) {
-        NSUInteger column = i < 5 ? 0 : 1;
-        NSUInteger row = i < 5 ? i : i - 5;
-        CGFloat x = column == 0 ? 12.0 : 330.0;
-        CGFloat y = 428.0 - (CGFloat)row * 38.0;
-        NSTextField *number = [NSTextField labelWithString:[NSString stringWithFormat:@"%lu", (unsigned long)(i + 1)]];
-        number.frame = NSMakeRect(x, y, 22, 24);
-        [document addSubview:number];
-        NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(x + 28, y, 270, 24)];
-        field.tag = (NSInteger)i;
+    NSStackView *form = [[NSStackView alloc] initWithFrame:NSZeroRect];
+    form.translatesAutoresizingMaskIntoConstraints = NO;
+    form.orientation = NSUserInterfaceLayoutOrientationVertical;
+    form.alignment = NSLayoutAttributeLeading;
+    form.distribution = NSStackViewDistributionFill;
+    form.spacing = 12.0;
+    NSArray<NSStackView *> *rows = @[
+        [self formRowWithLabel:@"Corners" control:corners],
+        [self formRowWithLabel:@"Row Density" control:density],
+        [self formRowWithLabel:@"Icon Style" control:iconStyle],
+        [self formRowWithLabel:@"Typography" control:type],
+        [self formRowWithLabel:@"Terminal App" control:terminal],
+        [self formRowWithLabel:@"Window Frame" control:borderless],
+    ];
+    for (NSStackView *row in rows) {
+        [form addArrangedSubview:row];
+        [row.widthAnchor constraintEqualToAnchor:form.widthAnchor].active = YES;
+    }
+    [section addSubview:form];
+
+    NSTextField *note = [self labelWithString:@"Terminal App accepts an app name such as Alacritty; leave empty for automatic detection."
+                                         font:[ThemeManager uiSmallFont]
+                                      primary:NO];
+    note.lineBreakMode = NSLineBreakByWordWrapping;
+    note.maximumNumberOfLines = 2;
+    note.preferredMaxLayoutWidth = 488.0;
+    [section addSubview:note];
+
+    NSButton *reset = [self flatButtonWithTitle:@"Reset Defaults" action:@selector(resetAction:)];
+    [reset.heightAnchor constraintEqualToConstant:26.0].active = YES;
+    [reset.widthAnchor constraintEqualToConstant:130.0].active = YES;
+    [section addSubview:reset];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [title.leadingAnchor constraintEqualToAnchor:section.leadingAnchor],
+        [title.topAnchor constraintEqualToAnchor:section.topAnchor],
+        [form.leadingAnchor constraintEqualToAnchor:section.leadingAnchor],
+        [form.trailingAnchor constraintEqualToAnchor:section.trailingAnchor],
+        [form.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:16.0],
+        [note.leadingAnchor constraintEqualToAnchor:section.leadingAnchor],
+        [note.trailingAnchor constraintEqualToAnchor:section.trailingAnchor],
+        [note.topAnchor constraintEqualToAnchor:form.bottomAnchor constant:12.0],
+        [reset.leadingAnchor constraintEqualToAnchor:section.leadingAnchor],
+        [reset.topAnchor constraintEqualToAnchor:note.bottomAnchor constant:16.0],
+    ]];
+}
+
+- (void)buildPinnedSection
+{
+    NSView *section = self.pinnedSection;
+    NSTextField *title = [self labelWithString:@"Pinned Folders"
+                                          font:[NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold]
+                                       primary:YES];
+    NSTextField *subtitle = [self labelWithString:@"Slots 1–9 appear in the bar at the top of the window."
+                                             font:[ThemeManager uiSmallFont]
+                                          primary:NO];
+    [section addSubview:title];
+    [section addSubview:subtitle];
+
+    NSStackView *list = [[NSStackView alloc] initWithFrame:NSZeroRect];
+    list.translatesAutoresizingMaskIntoConstraints = NO;
+    list.orientation = NSUserInterfaceLayoutOrientationVertical;
+    list.alignment = NSLayoutAttributeLeading;
+    list.distribution = NSStackViewDistributionFill;
+    list.spacing = 6.0;
+    for (NSUInteger slot = 0; slot < 9; slot++) {
+        NSTextField *number = [self labelWithString:[NSString stringWithFormat:@"%lu",
+                                                     (unsigned long)(slot + 1)]
+                                               font:[ThemeManager uiSmallFont]
+                                            primary:NO];
+        [number.widthAnchor constraintEqualToConstant:18.0].active = YES;
+        NSTextField *field = [self inputFieldWithPlaceholder:@"(empty)"];
+        field.identifier = @"pin";
+        field.tag = (NSInteger)slot;
         field.target = self;
         field.action = @selector(pinFieldAction:);
-        field.delegate = self;
-        field.placeholderString = @"(empty)";
-        [document addSubview:field];
+        [field.heightAnchor constraintEqualToConstant:24.0].active = YES;
+        [field.widthAnchor constraintEqualToConstant:464.0].active = YES;
         [self.pinFields addObject:field];
+        NSStackView *row = [[NSStackView alloc] initWithFrame:NSZeroRect];
+        row.translatesAutoresizingMaskIntoConstraints = NO;
+        row.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+        row.alignment = NSLayoutAttributeCenterY;
+        row.spacing = 6.0;
+        [row addArrangedSubview:number];
+        [row addArrangedSubview:field];
+        [list addArrangedSubview:row];
+        [row.widthAnchor constraintEqualToAnchor:list.widthAnchor].active = YES;
     }
+    [section addSubview:list];
 
-    NSButton *reset = [NSButton buttonWithTitle:@"Reset Defaults" target:self action:@selector(resetAction:)];
-    reset.frame = NSMakeRect(12, 22, 140, 30);
-    reset.bezelStyle = NSBezelStyleRounded;
-    [document addSubview:reset];
+    NSButton *add = [self flatButtonWithTitle:@"Add Folder…" action:@selector(addPinAction:)];
+    [add.heightAnchor constraintEqualToConstant:26.0].active = YES;
+    [add.widthAnchor constraintEqualToConstant:120.0].active = YES;
+    NSButton *remove = [self flatButtonWithTitle:@"Remove" action:@selector(removePinAction:)];
+    [remove.heightAnchor constraintEqualToConstant:26.0].active = YES;
+    [remove.widthAnchor constraintEqualToConstant:90.0].active = YES;
+    NSStackView *buttons = [[NSStackView alloc] initWithFrame:NSZeroRect];
+    buttons.translatesAutoresizingMaskIntoConstraints = NO;
+    buttons.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    buttons.alignment = NSLayoutAttributeCenterY;
+    buttons.spacing = 8.0;
+    [buttons addArrangedSubview:add];
+    [buttons addArrangedSubview:remove];
+    [section addSubview:buttons];
 
-    self.panel = panel;
-    [self refreshControls];
+    [NSLayoutConstraint activateConstraints:@[
+        [title.leadingAnchor constraintEqualToAnchor:section.leadingAnchor],
+        [title.topAnchor constraintEqualToAnchor:section.topAnchor],
+        [subtitle.leadingAnchor constraintEqualToAnchor:section.leadingAnchor],
+        [subtitle.trailingAnchor constraintLessThanOrEqualToAnchor:section.trailingAnchor],
+        [subtitle.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:4.0],
+        [list.leadingAnchor constraintEqualToAnchor:section.leadingAnchor],
+        [list.trailingAnchor constraintEqualToAnchor:section.trailingAnchor],
+        [list.topAnchor constraintEqualToAnchor:subtitle.bottomAnchor constant:12.0],
+        [buttons.leadingAnchor constraintEqualToAnchor:section.leadingAnchor],
+        [buttons.topAnchor constraintEqualToAnchor:list.bottomAnchor constant:12.0],
+    ]];
 }
 
 - (void)showSettings
 {
-    [self buildPanelIfNeeded];
+    if (self.hostView == nil) {
+        return;
+    }
+    [self buildOverlayIfNeeded];
+    _hasEnteredCard = NO;
+    self.cardView.alphaValue = 1.0;
+    self.backdropView.tintAlpha = 0.35;
+    self.backdropView.hidden = NO;
+    self.presented = YES;
+    [self applyTheme];
     [self refreshControls];
-    [self.panel center];
-    [self.panel makeKeyAndOrderFront:nil];
-    [NSApp activateIgnoringOtherApps:YES];
+    [self.hostView layoutSubtreeIfNeeded];
+    self.cardView.alphaValue = 1.0;
+    self.backdropView.tintAlpha = 0.35;
+    self.hostView.window.acceptsMouseMovedEvents = YES;
+    [self.hostView.window makeFirstResponder:self.backdropView];
+}
+
+- (void)toggleSettings
+{
+    if (self.isPresented) {
+        [self dismissSettings];
+    } else {
+        [self showSettings];
+    }
+}
+
+- (void)dismissSettings
+{
+    if (self.backdropView == nil || self.backdropView.hidden) {
+        return;
+    }
+    _hasEnteredCard = NO;
+    self.backdropView.hidden = YES;
+    self.presented = NO;
+    self.cardView.alphaValue = 1.0;
+    self.backdropView.tintAlpha = 0.35;
+    if (self.onDismiss != nil) {
+        self.onDismiss();
+    }
+}
+
+- (void)updatePreviewAtPoint:(NSPoint)pointInBackdrop
+{
+    if (self.cardView == nil || self.backdropView == nil) {
+        return;
+    }
+    BOOL inside = NSPointInRect(pointInBackdrop, self.cardView.frame);
+    if (inside) {
+        _hasEnteredCard = YES;
+        self.cardView.alphaValue = 1.0;
+        self.backdropView.tintAlpha = 0.35;
+        return;
+    }
+    if (!_hasEnteredCard) {
+        self.cardView.alphaValue = 1.0;
+        self.backdropView.tintAlpha = 0.35;
+        return;
+    }
+    self.cardView.alphaValue = 0.20;
+    self.backdropView.tintAlpha = 0.0;
 }
 
 - (void)refreshControls
 {
-    HyklThemeManager *theme = [HyklThemeManager shared];
-    for (NSMenuItem *item in self.presetPopup.itemArray) {
-        if ([item.representedObject isEqualToString:theme.presetName]) {
-            [self.presetPopup selectItem:item];
-            break;
+    HyklTheme *current = ThemeManager.sharedManager.currentTheme;
+    for (HyklThemeOptionView *option in self.themeOptions) {
+        option.selected = [option.theme.identifier isEqualToString:current.identifier];
+        [option setNeedsDisplay:YES];
+    }
+
+    ThemeManager *manager = ThemeManager.sharedManager;
+    self.cornerSegments.selectedSegment = manager.cornerRadius <= 1.0 ? 0
+        : (manager.cornerRadius <= 5.0 ? 1 : 2);
+    self.densitySegments.selectedSegment = (NSInteger)manager.rowDensity;
+    self.iconStyleSegments.selectedSegment = manager.iconStyle == HyklIconStyleMinimal ? 1 : 0;
+    self.typeSegments.selectedSegment = (NSInteger)manager.typography;
+    self.borderlessCheckbox.state = manager.borderlessWindow ? NSControlStateValueOn : NSControlStateValueOff;
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    self.terminalField.stringValue = [defaults stringForKey:@"HyklTerminalApp"] ?: @"";
+    for (NSUInteger i = 0; i < self.pinFields.count; i++) {
+        self.pinFields[i].stringValue = [manager pinnedPathAtIndex:i];
+    }
+}
+
+- (void)applyTheme
+{
+    HyklTheme *theme = ThemeManager.sharedManager.currentTheme;
+    CGFloat radius = ThemeManager.sharedManager.cornerRadius;
+    if (self.cardView != nil) {
+        self.cardView.appearance = [NSAppearance appearanceNamed:theme.isDark
+            ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+        self.cardView.layer.backgroundColor = theme.windowBg.CGColor;
+        self.cardView.layer.borderColor = theme.hairline.CGColor;
+        self.cardView.layer.borderWidth = 1.0;
+        self.cardView.layer.cornerRadius = radius;
+        self.cardView.layer.masksToBounds = YES;
+    }
+    NSFont *smallFont = [ThemeManager uiSmallFont];
+    self.sectionControl.font = smallFont;
+    self.cornerSegments.font = smallFont;
+    self.densitySegments.font = smallFont;
+    self.iconStyleSegments.font = smallFont;
+    self.typeSegments.font = smallFont;
+    for (NSTextField *label in self.primaryLabels) {
+        label.textColor = theme.textPrimary;
+    }
+    for (NSTextField *label in self.secondaryLabels) {
+        label.textColor = theme.textSecondary;
+    }
+    for (NSTextField *field in self.inputFields) {
+        field.font = [ThemeManager uiSmallFont];
+        field.textColor = theme.textPrimary;
+        field.backgroundColor = theme.filterInputBg;
+        field.bezeled = NO;
+        field.drawsBackground = YES;
+        field.focusRingType = NSFocusRingTypeNone;
+        field.wantsLayer = YES;
+        field.layer.borderColor = theme.hairline.CGColor;
+        field.layer.borderWidth = 1.0;
+        field.layer.cornerRadius = 3.0;
+    }
+    NSFont *font = [ThemeManager uiSmallFont];
+    for (NSButton *button in self.flatButtons) {
+        NSAttributedString *existing = button.attributedTitle;
+        NSString *title = existing.length > 0 ? existing.string : button.title;
+        button.attributedTitle = [[NSAttributedString alloc] initWithString:title ?: @"" attributes:@{
+            NSFontAttributeName: font,
+            NSForegroundColorAttributeName: theme.textPrimary
+        }];
+        button.contentTintColor = theme.accent;
+        button.wantsLayer = YES;
+        button.layer.backgroundColor = theme.paneActiveBg.CGColor;
+        button.layer.borderColor = theme.hairline.CGColor;
+        button.layer.borderWidth = 1.0;
+        button.layer.cornerRadius = 3.0;
+    }
+    if (self.borderlessCheckbox != nil) {
+        NSAttributedString *existing = self.borderlessCheckbox.attributedTitle;
+        NSString *title = existing.length > 0 ? existing.string : self.borderlessCheckbox.title;
+        self.borderlessCheckbox.attributedTitle = [[NSAttributedString alloc]
+            initWithString:title ?: @""
+               attributes:@{
+                   NSFontAttributeName: font,
+                   NSForegroundColorAttributeName: theme.textPrimary
+               }];
+        self.borderlessCheckbox.contentTintColor = theme.accent;
+    }
+    for (HyklThemeOptionView *option in self.themeOptions) {
+        option.selected = [option.theme.identifier isEqualToString:theme.identifier];
+        [option setNeedsDisplay:YES];
+    }
+}
+
+- (void)sectionChanged:(NSSegmentedControl *)sender
+{
+    NSInteger index = sender.selectedSegment;
+    self.appearanceSection.hidden = index != 0;
+    self.generalSection.hidden = index != 1;
+    self.pinnedSection.hidden = index != 2;
+}
+
+- (void)themeOptionClicked:(HyklThemeOptionView *)sender
+{
+    [ThemeManager.sharedManager selectThemeWithIdentifier:sender.theme.identifier];
+}
+
+- (void)cornersChanged:(NSSegmentedControl *)sender
+{
+    CGFloat radius = sender.selectedSegment == 0 ? 0.0 : (sender.selectedSegment == 1 ? 4.0 : 8.0);
+    [ThemeManager.sharedManager setCornerRadius:radius];
+}
+
+- (void)densityChanged:(NSSegmentedControl *)sender
+{
+    HyklRowDensity density = HyklRowDensityCompact;
+    if (sender.selectedSegment == (NSInteger)HyklRowDensityComfortable) {
+        density = HyklRowDensityComfortable;
+    } else if (sender.selectedSegment == (NSInteger)HyklRowDensityBalanced) {
+        density = HyklRowDensityBalanced;
+    }
+    [ThemeManager.sharedManager setRowDensity:density];
+}
+
+- (void)iconStyleChanged:(NSSegmentedControl *)sender
+{
+    HyklIconStyle style = sender.selectedSegment == 1
+        ? HyklIconStyleMinimal : HyklIconStyleSystem;
+    [ThemeManager.sharedManager setIconStyle:style];
+}
+
+- (void)typographyChanged:(NSSegmentedControl *)sender
+{
+    HyklTypography typography = HyklTypographySystem;
+    if (sender.selectedSegment == (NSInteger)HyklTypographyRounded) {
+        typography = HyklTypographyRounded;
+    } else if (sender.selectedSegment == (NSInteger)HyklTypographyMono) {
+        typography = HyklTypographyMono;
+    }
+    [ThemeManager.sharedManager setTypography:typography];
+}
+
+- (void)borderlessChanged:(NSButton *)sender
+{
+    [ThemeManager.sharedManager setBorderlessWindow:(sender.state == NSControlStateValueOn)];
+}
+
+- (void)terminalFieldAction:(NSTextField *)sender
+{
+    NSString *value = [sender.stringValue stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    sender.stringValue = value;
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if (value.length > 0) {
+        [defaults setObject:value forKey:@"HyklTerminalApp"];
+    } else {
+        [defaults removeObjectForKey:@"HyklTerminalApp"];
+    }
+}
+
+- (void)pinFieldAction:(NSTextField *)sender
+{
+    if (sender.tag >= 0 && (NSUInteger)sender.tag < 9) {
+        self.activePinIndex = sender.tag;
+        [ThemeManager.sharedManager setPinnedPath:sender.stringValue atIndex:(NSUInteger)sender.tag];
+    }
+}
+
+- (void)controlTextDidBeginEditing:(NSNotification *)notification
+{
+    if ([notification.object isKindOfClass:[NSTextField class]]) {
+        NSTextField *field = notification.object;
+        if ([field.identifier isEqualToString:@"pin"] && field.tag >= 0 && field.tag < 9) {
+            self.activePinIndex = field.tag;
         }
     }
-    for (NSString *token in SettingsTokens()) {
-        NSColor *color = [theme colorForToken:token];
-        self.colorWells[token].color = color;
-        self.hexFields[token].stringValue = [theme hexForColorToken:token] ?: @"#000000";
-    }
-    self.cornerSegments.selectedSegment = theme.cornerRadius <= 1.0 ? 0
-        : (theme.cornerRadius <= 5.0 ? 1 : 2);
-    self.densitySegments.selectedSegment = theme.rowHeight < 24.0 ? 0
-        : (theme.rowHeight < 28.0 ? 1 : 2);
-    self.typeSegments.selectedSegment = theme.monoUI ? 1 : 0;
-    self.borderlessCheckbox.state = theme.borderlessWindow ? NSControlStateValueOn : NSControlStateValueOff;
-    for (NSUInteger i = 0; i < self.pinFields.count; i++) {
-        self.pinFields[i].stringValue = [theme pinnedPathAtIndex:i];
-    }
-}
-
-- (void)presetChanged:(NSPopUpButton *)sender
-{
-    NSString *preset = sender.selectedItem.representedObject;
-    if (preset.length > 0) {
-        [[HyklThemeManager shared] applyPreset:preset];
-        [self refreshControls];
-    }
-}
-
-- (void)colorWellChanged:(NSColorWell *)sender
-{
-    NSInteger index = sender.tag;
-    if (index < 0 || (NSUInteger)index >= SettingsTokens().count) {
-        return;
-    }
-    NSString *token = SettingsTokens()[(NSUInteger)index];
-    [[HyklThemeManager shared] setColorHex:HexFromColorForSettings(sender.color) forToken:token];
-    [self refreshControls];
-}
-
-- (void)hexFieldAction:(NSTextField *)sender
-{
-    NSString *token = sender.identifier;
-    [[HyklThemeManager shared] setColorHex:sender.stringValue forToken:token];
-    [self refreshControls];
 }
 
 - (void)controlTextDidEndEditing:(NSNotification *)notification
 {
     if ([notification.object isKindOfClass:[NSTextField class]]) {
         NSTextField *field = notification.object;
-        if (field.identifier.length > 0) {
-            [self hexFieldAction:field];
-        } else if (field.tag >= 0 && (NSUInteger)field.tag < self.pinFields.count) {
+        if ([field.identifier isEqualToString:@"terminal"]) {
+            [self terminalFieldAction:field];
+        } else if ([field.identifier isEqualToString:@"pin"]) {
             [self pinFieldAction:field];
         }
     }
 }
 
-- (void)cornersChanged:(NSSegmentedControl *)sender
+- (void)addPinAction:(id)sender
 {
-    CGFloat radius = sender.selectedSegment == 0 ? 0.0 : (sender.selectedSegment == 1 ? 4.0 : 8.0);
-    [HyklThemeManager.shared setCornerRadius:radius];
-}
-
-- (void)densityChanged:(NSSegmentedControl *)sender
-{
-    CGFloat height = sender.selectedSegment == 0 ? 22.0 : (sender.selectedSegment == 1 ? 26.0 : 30.0);
-    [HyklThemeManager.shared setRowHeight:height];
-}
-
-- (void)typographyChanged:(NSSegmentedControl *)sender
-{
-    [HyklThemeManager.shared setMonoUI:(sender.selectedSegment == 1)];
-}
-
-- (void)borderlessChanged:(NSButton *)sender
-{
-    [HyklThemeManager.shared setBorderlessWindow:(sender.state == NSControlStateValueOn)];
-}
-
-- (void)pinFieldAction:(NSTextField *)sender
-{
-    if (sender.tag >= 0 && (NSUInteger)sender.tag < 9) {
-        [HyklThemeManager.shared setPinnedPath:sender.stringValue atIndex:(NSUInteger)sender.tag];
+    (void)sender;
+    NSWindow *window = self.hostView.window;
+    if (window == nil) {
+        return;
     }
+    NSOpenPanel *openPanel = [NSOpenPanel openPanel];
+    openPanel.canChooseDirectories = YES;
+    openPanel.canChooseFiles = NO;
+    openPanel.allowsMultipleSelection = NO;
+    openPanel.canCreateDirectories = YES;
+    openPanel.prompt = @"Add";
+    openPanel.appearance = window.appearance;
+    [openPanel beginSheetModalForWindow:window completionHandler:^(NSModalResponse result) {
+        if (result != NSModalResponseOK || openPanel.URL == nil) {
+            return;
+        }
+        ThemeManager *manager = ThemeManager.sharedManager;
+        NSInteger slot = -1;
+        for (NSUInteger i = 0; i < 9; i++) {
+            if ([manager pinnedPathAtIndex:i].length == 0) {
+                slot = (NSInteger)i;
+                break;
+            }
+        }
+        if (slot < 0) {
+            NSBeep();
+            return;
+        }
+        [manager setPinnedPath:openPanel.URL.path atIndex:(NSUInteger)slot];
+        self.activePinIndex = slot;
+        [self refreshControls];
+    }];
+}
+
+- (void)removePinAction:(id)sender
+{
+    (void)sender;
+    NSInteger index = self.activePinIndex;
+    if (index < 0 || index >= 9) {
+        return;
+    }
+    [ThemeManager.sharedManager setPinnedPath:@"" atIndex:(NSUInteger)index];
+    [self refreshControls];
 }
 
 - (void)resetAction:(id)sender
 {
     (void)sender;
-    [HyklThemeManager.shared resetDefaults];
+    [ThemeManager.sharedManager resetDefaults];
+    [self applyTheme];
     [self refreshControls];
 }
 
-- (void)windowWillClose:(NSNotification *)notification
+- (void)themeDidChange:(NSNotification *)notification
 {
     (void)notification;
+    [self applyTheme];
+    [self refreshControls];
 }
 
 @end
-
-static NSString *HexFromColorForSettings(NSColor *color)
-{
-    NSColor *rgb = [color colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
-    if (rgb == nil) {
-        return @"#000000";
-    }
-    unsigned red = (unsigned)lrint(rgb.redComponent * 255.0);
-    unsigned green = (unsigned)lrint(rgb.greenComponent * 255.0);
-    unsigned blue = (unsigned)lrint(rgb.blueComponent * 255.0);
-    return [NSString stringWithFormat:@"#%02X%02X%02X", red, green, blue];
-}

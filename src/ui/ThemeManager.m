@@ -5,11 +5,6 @@
 
 NSNotificationName const HyklThemeDidChangeNotification = @"HyklThemeDidChangeNotification";
 
-static NSString *const kPaletteTokens[] = {
-    @"bg_primary", @"bg_secondary", @"bg_active_pane", @"text_primary",
-    @"text_muted", @"accent", @"selection_bg", @"separator"
-};
-
 static NSString *const kDefaultPins[] = {
     @"~", @"~/Desktop", @"~/Documents", @"~/Downloads", @"/tmp", @"", @"", @"", @""
 };
@@ -45,105 +40,353 @@ static NSColor *ColorFromHex(NSString *hex)
                                alpha:1.0];
 }
 
-static NSString *HexFromColor(NSColor *color)
-{
-    NSColor *rgb = [color colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
-    if (rgb == nil) {
-        return @"#000000";
-    }
-    unsigned red = (unsigned)lrint(rgb.redComponent * 255.0);
-    unsigned green = (unsigned)lrint(rgb.greenComponent * 255.0);
-    unsigned blue = (unsigned)lrint(rgb.blueComponent * 255.0);
-    return [NSString stringWithFormat:@"#%02X%02X%02X", red, green, blue];
-}
+#pragma mark - HyklTheme
 
-static HyklThemePalette PaletteWithColors(NSColor *bgPrimary, NSColor *bgSecondary,
-                                              NSColor *bgActive, NSColor *textPrimary,
-                                              NSColor *textMuted, NSColor *accent,
-                                              NSColor *selection, NSColor *separator)
-{
-    HyklThemePalette palette;
-    palette.bgPrimary = bgPrimary;
-    palette.bgSecondary = bgSecondary;
-    palette.bgActivePane = bgActive;
-    palette.textPrimary = textPrimary;
-    palette.textMuted = textMuted;
-    palette.accent = accent;
-    palette.selectionBackground = selection;
-    palette.separator = separator;
-    return palette;
-}
+@interface HyklTheme ()
+@property (nonatomic, copy, readwrite) NSString *identifier;
+@property (nonatomic, copy, readwrite) NSString *displayName;
+@property (nonatomic, strong, readwrite) NSColor *windowBg;
+@property (nonatomic, strong, readwrite) NSColor *titlebarBg;
+@property (nonatomic, strong, readwrite) NSColor *paneActiveBg;
+@property (nonatomic, strong, readwrite) NSColor *paneInactiveBg;
+@property (nonatomic, strong, readwrite) NSColor *chromeActiveBg;
+@property (nonatomic, strong, readwrite) NSColor *chromeInactiveBg;
+@property (nonatomic, strong, readwrite) NSColor *filterInputBg;
+@property (nonatomic, strong, readwrite) NSColor *hairline;
+@property (nonatomic, strong, readwrite) NSColor *hairlineSubtle;
+@property (nonatomic, strong, readwrite) NSColor *textPrimary;
+@property (nonatomic, strong, readwrite) NSColor *textSecondary;
+@property (nonatomic, strong, readwrite) NSColor *textMuted;
+@property (nonatomic, strong, readwrite) NSColor *textCut;
+@property (nonatomic, strong, readwrite) NSColor *accent;
+@property (nonatomic, strong, readwrite) NSColor *accentSoft;
+@property (nonatomic, strong, readwrite) NSColor *rowCursorActive;
+@property (nonatomic, strong, readwrite) NSColor *rowCursorInactive;
+@property (nonatomic, strong, readwrite) NSColor *rowHover;
+@property (nonatomic, strong, readwrite) NSColor *rowMultiSelectBg;
+@property (nonatomic, strong, readwrite) NSColor *rowMultiSelectBar;
+@property (nonatomic, strong, readwrite) NSColor *folderIconActive;
+@property (nonatomic, strong, readwrite) NSColor *folderIconInactive;
+@property (nonatomic, strong, readwrite) NSColor *diffOnlyBg;
+@property (nonatomic, strong, readwrite) NSColor *diffOnlyFg;
+@property (nonatomic, strong, readwrite) NSColor *diffNewBg;
+@property (nonatomic, strong, readwrite) NSColor *diffNewFg;
+@property (nonatomic, strong, readwrite) NSColor *diffOldBg;
+@property (nonatomic, strong, readwrite) NSColor *diffOldFg;
+@property (nonatomic, strong, readwrite) NSColor *diffSizeBg;
+@property (nonatomic, strong, readwrite) NSColor *diffSizeFg;
 
-static HyklThemePalette PaletteForPreset(NSString *preset)
-{
-    if ([preset isEqualToString:@"system"]) {
-        NSColor *accent = [NSColor controlAccentColor];
-        return PaletteWithColors([NSColor windowBackgroundColor],
-                                 [NSColor controlBackgroundColor],
-                                 [accent colorWithAlphaComponent:0.09],
-                                 [NSColor labelColor],
-                                 [NSColor secondaryLabelColor],
-                                 accent,
-                                 [NSColor selectedContentBackgroundColor],
-                                 [NSColor separatorColor]);
-    }
-    if ([preset isEqualToString:@"nord"]) {
-        return PaletteWithColors(ColorFromHex(@"#2E3440"), ColorFromHex(@"#3B4252"),
-                                 ColorFromHex(@"#343C49"), ColorFromHex(@"#ECEFF4"),
-                                 ColorFromHex(@"#A7B0C0"), ColorFromHex(@"#88C0D0"),
-                                 ColorFromHex(@"#434C5E"), ColorFromHex(@"#4C566A"));
-    }
-    if ([preset isEqualToString:@"gruvbox"]) {
-        return PaletteWithColors(ColorFromHex(@"#282828"), ColorFromHex(@"#32302F"),
-                                 ColorFromHex(@"#3C3836"), ColorFromHex(@"#EBDBB2"),
-                                 ColorFromHex(@"#A89984"), ColorFromHex(@"#FABD2F"),
-                                 ColorFromHex(@"#504945"), ColorFromHex(@"#665C54"));
-    }
-    if ([preset isEqualToString:@"paper"]) {
-        return PaletteWithColors(ColorFromHex(@"#FAF7F0"), ColorFromHex(@"#F0EDE5"),
-                                 ColorFromHex(@"#E8E3D8"), ColorFromHex(@"#27251F"),
-                                 ColorFromHex(@"#77736B"), ColorFromHex(@"#366D8A"),
-                                 ColorFromHex(@"#D9E7ED"), ColorFromHex(@"#D8D2C7"));
-    }
-    /* Carbon is also the safe base for custom settings. */
-    return PaletteWithColors(ColorFromHex(@"#111315"), ColorFromHex(@"#191C1F"),
-                             ColorFromHex(@"#202529"), ColorFromHex(@"#E8EAED"),
-                             ColorFromHex(@"#929AA3"), ColorFromHex(@"#65D1B5"),
-                             ColorFromHex(@"#29433D"), ColorFromHex(@"#343A3F"));
-}
-
-static BOOL ParseBool(NSString *value, BOOL fallback)
-{
-    if ([value caseInsensitiveCompare:@"true"] == NSOrderedSame
-        || [value caseInsensitiveCompare:@"yes"] == NSOrderedSame || [value isEqualToString:@"1"]) {
-        return YES;
-    }
-    if ([value caseInsensitiveCompare:@"false"] == NSOrderedSame
-        || [value caseInsensitiveCompare:@"no"] == NSOrderedSame || [value isEqualToString:@"0"]) {
-        return NO;
-    }
-    return fallback;
-}
-
-@interface HyklThemeManager ()
-@property (nonatomic, copy, readwrite) NSString *presetName;
-@property (nonatomic, assign, readwrite) HyklThemePalette palette;
-@property (nonatomic, assign, readwrite) CGFloat cornerRadius;
-@property (nonatomic, assign, readwrite) CGFloat rowHeight;
-@property (nonatomic, assign, readwrite) BOOL monoUI;
-@property (nonatomic, assign, readwrite) BOOL borderlessWindow;
-@property (nonatomic, copy, readwrite) NSArray<NSString *> *pinnedPaths;
-@property (nonatomic, copy, readwrite) NSString *configurationPath;
+- (instancetype)initWithIdentifier:(NSString *)identifier
+                       displayName:(NSString *)displayName
+                            colors:(NSDictionary<NSString *, NSColor *> *)colors
+                            isDark:(BOOL)isDark;
 @end
 
-@implementation HyklThemeManager
+@implementation HyklTheme
 
-+ (instancetype)shared
+- (instancetype)initWithIdentifier:(NSString *)identifier
+                       displayName:(NSString *)displayName
+                            colors:(NSDictionary<NSString *, NSColor *> *)colors
+                            isDark:(BOOL)isDark
 {
-    static HyklThemeManager *manager;
+    self = [super init];
+    if (self != nil) {
+        _identifier = [identifier copy];
+        _displayName = [displayName copy];
+        _windowBg = colors[@"windowBg"];
+        _titlebarBg = colors[@"titlebarBg"];
+        _paneActiveBg = colors[@"paneActiveBg"];
+        _paneInactiveBg = colors[@"paneInactiveBg"];
+        _chromeActiveBg = colors[@"chromeActiveBg"];
+        _chromeInactiveBg = colors[@"chromeInactiveBg"];
+        _filterInputBg = colors[@"filterInputBg"];
+        _hairline = colors[@"hairline"];
+        _hairlineSubtle = colors[@"hairlineSubtle"];
+        _textPrimary = colors[@"textPrimary"];
+        _textSecondary = colors[@"textSecondary"];
+        _textMuted = colors[@"textMuted"];
+        _textCut = colors[@"textCut"];
+        _accent = colors[@"accent"];
+        _accentSoft = colors[@"accentSoft"];
+        _rowCursorActive = colors[@"rowCursorActive"];
+        _rowCursorInactive = colors[@"rowCursorInactive"];
+        _rowHover = colors[@"rowHover"];
+        _rowMultiSelectBg = colors[@"rowMultiSelectBg"];
+        _rowMultiSelectBar = colors[@"rowMultiSelectBar"];
+        _folderIconActive = colors[@"folderIconActive"];
+        _folderIconInactive = colors[@"folderIconInactive"];
+        _diffOnlyBg = colors[@"diffOnlyBg"];
+        _diffOnlyFg = colors[@"diffOnlyFg"];
+        _diffNewBg = colors[@"diffNewBg"];
+        _diffNewFg = colors[@"diffNewFg"];
+        _diffOldBg = colors[@"diffOldBg"];
+        _diffOldFg = colors[@"diffOldFg"];
+        _diffSizeBg = colors[@"diffSizeBg"];
+        _diffSizeFg = colors[@"diffSizeFg"];
+        _isDark = isDark;
+    }
+    return self;
+}
+
+- (NSString *)name
+{
+    return self.displayName;
+}
+
+@end
+
+static NSColor *ThemeColor(NSString *hex)
+{
+    return ColorFromHex(hex);
+}
+
+static NSColor *ThemeSoftColor(NSString *hex)
+{
+    return [ColorFromHex(hex) colorWithAlphaComponent:0.18];
+}
+
+static HyklTheme *MakeTheme(NSString *identifier, NSString *displayName,
+                            NSDictionary<NSString *, NSColor *> *colors, BOOL isDark)
+{
+    return [[HyklTheme alloc] initWithIdentifier:identifier
+                                     displayName:displayName
+                                          colors:colors
+                                          isDark:isDark];
+}
+
+static NSColor *ThemeAlphaColor(NSString *hex, CGFloat alpha)
+{
+    return [ThemeColor(hex) colorWithAlphaComponent:alpha];
+}
+
+static NSArray<HyklTheme *> *BuildThemes(void)
+{
+    HyklTheme *nativeMinimal = MakeTheme(@"native-minimal", @"Native Minimal", @{
+        @"windowBg": ThemeColor(@"#1C1C1C"),
+        @"titlebarBg": ThemeColor(@"#232323"),
+        @"paneActiveBg": ThemeColor(@"#1E1E1E"),
+        @"paneInactiveBg": ThemeColor(@"#191919"),
+        @"chromeActiveBg": ThemeColor(@"#1C1C1C"),
+        @"chromeInactiveBg": ThemeColor(@"#181818"),
+        @"filterInputBg": ThemeColor(@"#141414"),
+        @"hairline": ThemeColor(@"#2C2C2C"),
+        @"hairlineSubtle": ThemeColor(@"#242424"),
+        @"textPrimary": ThemeColor(@"#E5E5E7"),
+        @"textSecondary": ThemeColor(@"#98989D"),
+        @"textMuted": ThemeColor(@"#636366"),
+        @"textCut": ThemeColor(@"#58585C"),
+        @"accent": ThemeColor(@"#0A84FF"),
+        @"accentSoft": ThemeSoftColor(@"#0A84FF"),
+        @"rowCursorActive": ThemeColor(@"#24456E"),
+        @"rowCursorInactive": ThemeColor(@"#2A2A2D"),
+        @"rowHover": ThemeColor(@"#26262A"),
+        @"rowMultiSelectBg": ThemeColor(@"#2B2A22"),
+        @"rowMultiSelectBar": ThemeColor(@"#D9A441"),
+        @"folderIconActive": ThemeColor(@"#0A84FF"),
+        @"folderIconInactive": ThemeAlphaColor(@"#0A84FF", 0.55),
+        @"diffOnlyBg": ThemeColor(@"#2E2438"),
+        @"diffOnlyFg": ThemeColor(@"#C084FC"),
+        @"diffNewBg": ThemeColor(@"#1E3326"),
+        @"diffNewFg": ThemeColor(@"#4ADE80"),
+        @"diffOldBg": ThemeColor(@"#33291E"),
+        @"diffOldFg": ThemeColor(@"#FBBF24"),
+        @"diffSizeBg": ThemeColor(@"#1E2B38"),
+        @"diffSizeFg": ThemeColor(@"#60A5FA"),
+    }, YES);
+
+    HyklTheme *nord = MakeTheme(@"nord", @"Nord", @{
+        @"windowBg": ThemeColor(@"#272C36"),
+        @"titlebarBg": ThemeColor(@"#3B4252"),
+        @"paneActiveBg": ThemeColor(@"#2E3440"),
+        @"paneInactiveBg": ThemeColor(@"#272C36"),
+        @"chromeActiveBg": ThemeColor(@"#3B4252"),
+        @"chromeInactiveBg": ThemeColor(@"#323946"),
+        @"filterInputBg": ThemeColor(@"#242933"),
+        @"hairline": ThemeColor(@"#4C566A"),
+        @"hairlineSubtle": ThemeColor(@"#434C5E"),
+        @"textPrimary": ThemeColor(@"#ECEFF4"),
+        @"textSecondary": ThemeColor(@"#D8DEE9"),
+        @"textMuted": ThemeColor(@"#81A1C1"),
+        @"textCut": ThemeColor(@"#81A1C1"),
+        @"accent": ThemeColor(@"#88C0D0"),
+        @"accentSoft": ThemeSoftColor(@"#88C0D0"),
+        @"rowCursorActive": ThemeColor(@"#434C5E"),
+        @"rowCursorInactive": ThemeColor(@"#3B4252"),
+        @"rowHover": ThemeColor(@"#3B4252"),
+        @"rowMultiSelectBg": ThemeColor(@"#3E4452"),
+        @"rowMultiSelectBar": ThemeColor(@"#EBCB8B"),
+        @"folderIconActive": ThemeColor(@"#88C0D0"),
+        @"folderIconInactive": ThemeAlphaColor(@"#88C0D0", 0.55),
+        @"diffOnlyBg": ThemeSoftColor(@"#B48EAD"),
+        @"diffOnlyFg": ThemeColor(@"#B48EAD"),
+        @"diffNewBg": ThemeSoftColor(@"#A3BE8C"),
+        @"diffNewFg": ThemeColor(@"#A3BE8C"),
+        @"diffOldBg": ThemeSoftColor(@"#D08770"),
+        @"diffOldFg": ThemeColor(@"#D08770"),
+        @"diffSizeBg": ThemeSoftColor(@"#8FBCBB"),
+        @"diffSizeFg": ThemeColor(@"#8FBCBB"),
+    }, YES);
+
+    HyklTheme *catppuccinMocha = MakeTheme(@"catppuccin-mocha", @"Catppuccin Mocha", @{
+        @"windowBg": ThemeColor(@"#181825"),
+        @"titlebarBg": ThemeColor(@"#11111B"),
+        @"paneActiveBg": ThemeColor(@"#1E1E2E"),
+        @"paneInactiveBg": ThemeColor(@"#181825"),
+        @"chromeActiveBg": ThemeColor(@"#11111B"),
+        @"chromeInactiveBg": ThemeColor(@"#181825"),
+        @"filterInputBg": ThemeColor(@"#11111B"),
+        @"hairline": ThemeColor(@"#45475A"),
+        @"hairlineSubtle": ThemeColor(@"#313244"),
+        @"textPrimary": ThemeColor(@"#CDD6F4"),
+        @"textSecondary": ThemeColor(@"#B4BEFE"),
+        @"textMuted": ThemeColor(@"#585B70"),
+        @"textCut": ThemeColor(@"#585B70"),
+        @"accent": ThemeColor(@"#CBA6F7"),
+        @"accentSoft": ThemeSoftColor(@"#CBA6F7"),
+        @"rowCursorActive": ThemeColor(@"#313244"),
+        @"rowCursorInactive": ThemeColor(@"#262738"),
+        @"rowHover": ThemeColor(@"#262738"),
+        @"rowMultiSelectBg": ThemeColor(@"#332E3C"),
+        @"rowMultiSelectBar": ThemeColor(@"#F9E2AF"),
+        @"folderIconActive": ThemeColor(@"#CBA6F7"),
+        @"folderIconInactive": ThemeAlphaColor(@"#CBA6F7", 0.55),
+        @"diffOnlyBg": ThemeSoftColor(@"#F5C2E7"),
+        @"diffOnlyFg": ThemeColor(@"#F5C2E7"),
+        @"diffNewBg": ThemeSoftColor(@"#A6E3A1"),
+        @"diffNewFg": ThemeColor(@"#A6E3A1"),
+        @"diffOldBg": ThemeSoftColor(@"#FAB387"),
+        @"diffOldFg": ThemeColor(@"#FAB387"),
+        @"diffSizeBg": ThemeSoftColor(@"#89DCEB"),
+        @"diffSizeFg": ThemeColor(@"#89DCEB"),
+    }, YES);
+
+    HyklTheme *gruvboxDark = MakeTheme(@"gruvbox-dark", @"Gruvbox Dark", @{
+        @"windowBg": ThemeColor(@"#1D2021"),
+        @"titlebarBg": ThemeColor(@"#32302F"),
+        @"paneActiveBg": ThemeColor(@"#282828"),
+        @"paneInactiveBg": ThemeColor(@"#1D2021"),
+        @"chromeActiveBg": ThemeColor(@"#32302F"),
+        @"chromeInactiveBg": ThemeColor(@"#262423"),
+        @"filterInputBg": ThemeColor(@"#1D2021"),
+        @"hairline": ThemeColor(@"#504945"),
+        @"hairlineSubtle": ThemeColor(@"#3C3836"),
+        @"textPrimary": ThemeColor(@"#EBDBB2"),
+        @"textSecondary": ThemeColor(@"#A89984"),
+        @"textMuted": ThemeColor(@"#928374"),
+        @"textCut": ThemeColor(@"#928374"),
+        @"accent": ThemeColor(@"#FE8019"),
+        @"accentSoft": ThemeColor(@"#3C3836"),
+        @"rowCursorActive": ThemeColor(@"#3C3836"),
+        @"rowCursorInactive": ThemeColor(@"#32302F"),
+        @"rowHover": ThemeColor(@"#32302F"),
+        @"rowMultiSelectBg": ThemeColor(@"#32361A"),
+        @"rowMultiSelectBar": ThemeColor(@"#B8BB26"),
+        @"folderIconActive": ThemeColor(@"#83A598"),
+        @"folderIconInactive": ThemeColor(@"#458588"),
+        @"diffOnlyBg": ThemeColor(@"#442E3B"),
+        @"diffOnlyFg": ThemeColor(@"#D3869B"),
+        @"diffNewBg": ThemeColor(@"#2D381E"),
+        @"diffNewFg": ThemeColor(@"#B8BB26"),
+        @"diffOldBg": ThemeColor(@"#422B1E"),
+        @"diffOldFg": ThemeColor(@"#FABD2F"),
+        @"diffSizeBg": ThemeColor(@"#233538"),
+        @"diffSizeFg": ThemeColor(@"#8EC07C"),
+    }, YES);
+
+    HyklTheme *adwaitaWhite = MakeTheme(@"adwaita-white", @"Adwaita White", @{
+        @"windowBg": ThemeColor(@"#F6F5F4"),
+        @"titlebarBg": ThemeColor(@"#F6F5F4"),
+        @"paneActiveBg": ThemeColor(@"#FFFFFF"),
+        @"paneInactiveBg": ThemeColor(@"#F6F5F4"),
+        @"chromeActiveBg": ThemeColor(@"#F6F5F4"),
+        @"chromeInactiveBg": ThemeColor(@"#ECEBE9"),
+        @"filterInputBg": ThemeColor(@"#FFFFFF"),
+        @"hairline": ThemeColor(@"#DEDDDA"),
+        @"hairlineSubtle": ThemeColor(@"#E8E7E4"),
+        @"textPrimary": ThemeColor(@"#241F31"),
+        @"textSecondary": ThemeColor(@"#5E5C64"),
+        @"textMuted": ThemeColor(@"#9A9996"),
+        @"textCut": ThemeColor(@"#9A9996"),
+        @"accent": ThemeColor(@"#3584E4"),
+        @"accentSoft": ThemeSoftColor(@"#3584E4"),
+        @"rowCursorActive": ThemeColor(@"#DCE9F9"),
+        @"rowCursorInactive": ThemeColor(@"#E8E7E4"),
+        @"rowHover": ThemeColor(@"#ECEBE9"),
+        @"rowMultiSelectBg": ThemeColor(@"#FDF4D0"),
+        @"rowMultiSelectBar": ThemeColor(@"#F6D32D"),
+        @"folderIconActive": ThemeColor(@"#3584E4"),
+        @"folderIconInactive": ThemeAlphaColor(@"#3584E4", 0.55),
+        @"diffOnlyBg": ThemeSoftColor(@"#9141AC"),
+        @"diffOnlyFg": ThemeColor(@"#9141AC"),
+        @"diffNewBg": ThemeSoftColor(@"#2EC27E"),
+        @"diffNewFg": ThemeColor(@"#2EC27E"),
+        @"diffOldBg": ThemeSoftColor(@"#FF7800"),
+        @"diffOldFg": ThemeColor(@"#FF7800"),
+        @"diffSizeBg": ThemeSoftColor(@"#1C71D8"),
+        @"diffSizeFg": ThemeColor(@"#1C71D8"),
+    }, NO);
+
+    HyklTheme *greenTerminal = MakeTheme(@"green-terminal", @"Green Terminal", @{
+        @"windowBg": ThemeColor(@"#050805"),
+        @"titlebarBg": ThemeColor(@"#0D1A0D"),
+        @"paneActiveBg": ThemeColor(@"#0A120A"),
+        @"paneInactiveBg": ThemeColor(@"#050805"),
+        @"chromeActiveBg": ThemeColor(@"#0D1A0D"),
+        @"chromeInactiveBg": ThemeColor(@"#070F07"),
+        @"filterInputBg": ThemeColor(@"#050805"),
+        @"hairline": ThemeColor(@"#1B381B"),
+        @"hairlineSubtle": ThemeColor(@"#132613"),
+        @"textPrimary": ThemeColor(@"#33FF66"),
+        @"textSecondary": ThemeColor(@"#00C832"),
+        @"textMuted": ThemeColor(@"#398A39"),
+        @"textCut": ThemeColor(@"#398A39"),
+        @"accent": ThemeColor(@"#00FF41"),
+        @"accentSoft": ThemeSoftColor(@"#00FF41"),
+        @"rowCursorActive": ThemeColor(@"#132613"),
+        @"rowCursorInactive": ThemeColor(@"#0D1A0D"),
+        @"rowHover": ThemeColor(@"#0D1A0D"),
+        @"rowMultiSelectBg": ThemeColor(@"#1B381B"),
+        @"rowMultiSelectBar": ThemeColor(@"#99FFB3"),
+        @"folderIconActive": ThemeColor(@"#00FF41"),
+        @"folderIconInactive": ThemeAlphaColor(@"#00FF41", 0.55),
+        @"diffOnlyBg": ThemeSoftColor(@"#CCFFD9"),
+        @"diffOnlyFg": ThemeColor(@"#CCFFD9"),
+        @"diffNewBg": ThemeSoftColor(@"#66FF8C"),
+        @"diffNewFg": ThemeColor(@"#66FF8C"),
+        @"diffOldBg": ThemeSoftColor(@"#45A845"),
+        @"diffOldFg": ThemeColor(@"#45A845"),
+        @"diffSizeBg": ThemeSoftColor(@"#00E639"),
+        @"diffSizeFg": ThemeColor(@"#00E639"),
+    }, YES);
+
+    return @[ nativeMinimal, nord, catppuccinMocha, gruvboxDark, adwaitaWhite, greenTerminal ];
+}
+
+#pragma mark - ThemeManager
+
+static NSString *const kHyklThemeIdentifierKey = @"HyklThemeIdentifier";
+static NSString *const kHyklCornerRadiusKey = @"HyklCornerRadius";
+static NSString *const kHyklRowHeightKey = @"HyklRowHeight";
+static NSString *const kHyklRowDensityKey = @"HyklRowDensity";
+static NSString *const kHyklIconStyleKey = @"HyklIconStyle";
+static NSString *const kHyklTypographyKey = @"HyklTypography";
+static NSString *const kHyklMonoUIKey = @"HyklMonoUI";
+static NSString *const kHyklBorderlessWindowKey = @"HyklBorderlessWindow";
+static NSString *const kHyklPinnedPathsKey = @"HyklPinnedPaths";
+
+@interface ThemeManager ()
+@property (nonatomic, strong, readwrite) HyklTheme *currentTheme;
+@property (nonatomic, copy, readwrite) NSArray<HyklTheme *> *allThemes;
+@end
+
+@implementation ThemeManager
+
++ (instancetype)sharedManager
+{
+    static ThemeManager *manager;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        manager = [[HyklThemeManager alloc] init];
+        manager = [[ThemeManager alloc] init];
     });
     return manager;
 }
@@ -152,243 +395,239 @@ static BOOL ParseBool(NSString *value, BOOL fallback)
 {
     self = [super init];
     if (self != nil) {
-        NSString *directory = [NSHomeDirectory() stringByAppendingPathComponent:@".config/hykl"];
-        _configurationPath = [directory stringByAppendingPathComponent:@"config.conf"];
-        _presetName = @"system";
-        _palette = PaletteForPreset(_presetName);
-        _cornerRadius = 4.0;
-        _rowHeight = 26.0;
-        _monoUI = NO;
-        _borderlessWindow = NO;
-        _pinnedPaths = @[@"~", @"~/Desktop", @"~/Documents", @"~/Downloads", @"/tmp", @"", @"", @"", @""];
-        [self loadConfiguration];
-        [NSApp addObserver:self forKeyPath:@"effectiveAppearance"
-                   options:NSKeyValueObservingOptionNew context:NULL];
+        _allThemes = BuildThemes();
+        NSString *stored = [[NSUserDefaults standardUserDefaults] stringForKey:kHyklThemeIdentifierKey];
+        HyklTheme *selected = nil;
+        for (HyklTheme *theme in _allThemes) {
+            if ([theme.identifier isEqualToString:stored]) {
+                selected = theme;
+                break;
+            }
+        }
+        _currentTheme = selected ?: _allThemes.firstObject;
     }
     return self;
 }
 
-- (void)dealloc
+- (void)notifyThemeDidChange
 {
-    @try {
-        [NSApp removeObserver:self forKeyPath:@"effectiveAppearance"];
-    } @catch (__unused NSException *exception) {
+    void (^notify)(void) = ^{
+        [[NSNotificationCenter defaultCenter] postNotificationName:HyklThemeDidChangeNotification
+                                                            object:self];
+    };
+    if ([NSThread isMainThread]) {
+        notify();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), notify);
     }
 }
 
-- (void)loadConfiguration
+- (void)selectThemeWithIdentifier:(NSString *)identifier
 {
-    NSError *readError = nil;
-    NSString *contents = [NSString stringWithContentsOfFile:self.configurationPath
-                                                   encoding:NSUTF8StringEncoding
-                                                      error:&readError];
-    if (contents.length == 0) {
-        if (readError != nil) {
-            [self saveConfiguration];
-        }
+    if (![identifier isKindOfClass:[NSString class]]) {
         return;
     }
-    NSMutableDictionary<NSString *, NSString *> *values = [NSMutableDictionary dictionary];
-    [contents enumerateLinesUsingBlock:^(NSString *line, BOOL *stop) {
-        (void)stop;
-        NSRange separator = [line rangeOfString:@"="];
-        if (separator.location == NSNotFound || separator.location == 0) {
-            return;
-        }
-        NSString *key = [line substringToIndex:separator.location];
-        NSString *value = [line substringFromIndex:separator.location + 1];
-        values[key] = value;
-    }];
-
-    NSString *preset = [values[@"preset"] lowercaseString];
-    NSSet<NSString *> *validPresets = [NSSet setWithArray:@[@"system", @"carbon", @"nord", @"gruvbox", @"paper", @"custom"]];
-    if (![preset isKindOfClass:[NSString class]] || ![validPresets containsObject:preset]) {
-        preset = @"system";
-    }
-    self.presetName = preset;
-    self.palette = PaletteForPreset(preset);
-    if ([preset isEqualToString:@"custom"]) {
-        self.palette = [self paletteByApplyingValues:values toPalette:self.palette];
-    }
-
-    double corner = values[@"corner_radius"].doubleValue;
-    if ([values[@"corner_radius"] length] > 0) {
-        _cornerRadius = corner <= 2.0 ? 0.0 : (corner <= 6.0 ? 4.0 : 8.0);
-    }
-    double rowHeight = values[@"row_height"].doubleValue;
-    if ([values[@"row_height"] length] > 0) {
-        _rowHeight = rowHeight < 24.0 ? 22.0 : (rowHeight < 28.0 ? 26.0 : 30.0);
-    }
-    _monoUI = ParseBool(values[@"mono_ui"], NO);
-    _borderlessWindow = ParseBool(values[@"borderless_window"], NO);
-
-    NSMutableArray<NSString *> *pins = [NSMutableArray arrayWithCapacity:9];
-    for (NSUInteger i = 0; i < 9; i++) {
-        NSString *key = [NSString stringWithFormat:@"pin_%lu", (unsigned long)(i + 1)];
-        [pins addObject:values[key] ?: kDefaultPins[i]];
-    }
-    self.pinnedPaths = pins;
-}
-
-- (HyklThemePalette)paletteByApplyingValues:(NSDictionary<NSString *, NSString *> *)values
-                                      toPalette:(HyklThemePalette)palette
-{
-    NSColor *colors[8] = { palette.bgPrimary, palette.bgSecondary, palette.bgActivePane,
-                           palette.textPrimary, palette.textMuted, palette.accent,
-                           palette.selectionBackground, palette.separator };
-    for (NSUInteger i = 0; i < 8; i++) {
-        NSColor *color = ColorFromHex(values[kPaletteTokens[i]]);
-        if (color != nil) {
-            colors[i] = color;
+    HyklTheme *selected = nil;
+    for (HyklTheme *theme in self.allThemes) {
+        if ([theme.identifier isEqualToString:identifier]) {
+            selected = theme;
+            break;
         }
     }
-    return PaletteWithColors(colors[0], colors[1], colors[2], colors[3], colors[4],
-                             colors[5], colors[6], colors[7]);
-}
-
-- (NSDictionary<NSString *, NSString *> *)hexValuesForPalette:(HyklThemePalette)palette
-{
-    NSColor *colors[8] = { palette.bgPrimary, palette.bgSecondary, palette.bgActivePane,
-                           palette.textPrimary, palette.textMuted, palette.accent,
-                           palette.selectionBackground, palette.separator };
-    NSMutableDictionary<NSString *, NSString *> *values = [NSMutableDictionary dictionaryWithCapacity:8];
-    for (NSUInteger i = 0; i < 8; i++) {
-        values[kPaletteTokens[i]] = HexFromColor(colors[i]);
-    }
-    return values;
-}
-
-- (void)persistAndNotify
-{
-    [self saveConfiguration];
-    [[NSNotificationCenter defaultCenter] postNotificationName:HyklThemeDidChangeNotification object:self];
-}
-
-- (void)applyPreset:(NSString *)presetName
-{
-    NSString *preset = presetName.lowercaseString;
-    NSSet<NSString *> *valid = [NSSet setWithArray:@[@"system", @"carbon", @"nord", @"gruvbox", @"paper", @"custom"]];
-    if (![valid containsObject:preset]) {
+    if (selected == nil) {
         return;
     }
-    self.presetName = preset;
-    self.palette = [self.presetName isEqualToString:@"custom"]
-        ? self.palette : PaletteForPreset(self.presetName);
-    [self persistAndNotify];
+    self.currentTheme = selected;
+    [[NSUserDefaults standardUserDefaults] setObject:selected.identifier
+                                              forKey:kHyklThemeIdentifierKey];
+    [self notifyThemeDidChange];
 }
 
-- (void)applyPalette:(HyklThemePalette)palette
+- (CGFloat)cornerRadius
 {
-    self.presetName = @"custom";
-    self.palette = palette;
-    [self persistAndNotify];
-}
-
-- (NSColor *)colorForToken:(NSString *)token
-{
-    NSUInteger index = [self tokenIndex:token];
-    switch (index) {
-        case 0: return self.palette.bgPrimary;
-        case 1: return self.palette.bgSecondary;
-        case 2: return self.palette.bgActivePane;
-        case 3: return self.palette.textPrimary;
-        case 4: return self.palette.textMuted;
-        case 5: return self.palette.accent;
-        case 6: return self.palette.selectionBackground;
-        case 7: return self.palette.separator;
-        default: return self.palette.textPrimary;
-    }
-}
-
-- (NSUInteger)tokenIndex:(NSString *)token
-{
-    for (NSUInteger i = 0; i < 8; i++) {
-        if ([kPaletteTokens[i] isEqualToString:token]) {
-            return i;
-        }
-    }
-    return NSNotFound;
-}
-
-- (NSString *)hexForColorToken:(NSString *)token
-{
-    if ([self tokenIndex:token] == NSNotFound) {
-        return nil;
-    }
-    return HexFromColor([self colorForToken:token]);
-}
-
-- (void)setColorHex:(NSString *)hex forToken:(NSString *)token
-{
-    NSColor *color = ColorFromHex(hex);
-    NSUInteger index = [self tokenIndex:token];
-    if (color == nil || index == NSNotFound) {
-        return;
-    }
-    HyklThemePalette palette = self.palette;
-    switch (index) {
-        case 0: palette.bgPrimary = color; break;
-        case 1: palette.bgSecondary = color; break;
-        case 2: palette.bgActivePane = color; break;
-        case 3: palette.textPrimary = color; break;
-        case 4: palette.textMuted = color; break;
-        case 5: palette.accent = color; break;
-        case 6: palette.selectionBackground = color; break;
-        case 7: palette.separator = color; break;
-    }
-    self.palette = palette;
-    self.presetName = @"custom";
-    [self persistAndNotify];
-}
-
-- (NSFont *)fontOfSize:(CGFloat)size weight:(NSFontWeight)weight
-{
-    return self.monoUI ? [NSFont monospacedSystemFontOfSize:size weight:weight]
-                       : [NSFont systemFontOfSize:size weight:weight];
-}
-
-- (NSFont *)digitFontOfSize:(CGFloat)size weight:(NSFontWeight)weight
-{
-    return [NSFont monospacedDigitSystemFontOfSize:size weight:weight];
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    double value = [defaults objectForKey:kHyklCornerRadiusKey] != nil
+        ? [defaults doubleForKey:kHyklCornerRadiusKey] : 4.0;
+    return value <= 2.0 ? 0.0 : (value <= 6.0 ? 4.0 : 8.0);
 }
 
 - (void)setCornerRadius:(CGFloat)radius
 {
     CGFloat normalized = radius < 2.0 ? 0.0 : (radius < 6.0 ? 4.0 : 8.0);
-    if (_cornerRadius != normalized) {
-        _cornerRadius = normalized;
-        [self persistAndNotify];
+    if (self.cornerRadius == normalized) {
+        return;
     }
+    [[NSUserDefaults standardUserDefaults] setDouble:normalized forKey:kHyklCornerRadiusKey];
+    [self notifyThemeDidChange];
+}
+
+- (HyklRowDensity)rowDensity
+{
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if ([defaults objectForKey:kHyklRowDensityKey] != nil) {
+        NSInteger value = [defaults integerForKey:kHyklRowDensityKey];
+        if (value == HyklRowDensityComfortable) {
+            return HyklRowDensityComfortable;
+        }
+        if (value == HyklRowDensityBalanced) {
+            return HyklRowDensityBalanced;
+        }
+        return HyklRowDensityCompact;
+    }
+    if ([defaults objectForKey:kHyklRowHeightKey] != nil) {
+        double value = [defaults doubleForKey:kHyklRowHeightKey];
+        if (value < 24.0) {
+            return HyklRowDensityCompact;
+        }
+        if (value < 28.0) {
+            return HyklRowDensityBalanced;
+        }
+        return HyklRowDensityComfortable;
+    }
+    return HyklRowDensityBalanced;
+}
+
+- (void)setRowDensity:(HyklRowDensity)density
+{
+    HyklRowDensity normalized = HyklRowDensityCompact;
+    if (density == HyklRowDensityComfortable) {
+        normalized = HyklRowDensityComfortable;
+    } else if (density == HyklRowDensityBalanced) {
+        normalized = HyklRowDensityBalanced;
+    }
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    BOOL stored = [defaults objectForKey:kHyklRowDensityKey] != nil;
+    if (stored && self.rowDensity == normalized) {
+        return;
+    }
+    [defaults setInteger:normalized forKey:kHyklRowDensityKey];
+    [defaults removeObjectForKey:kHyklRowHeightKey];
+    [self notifyThemeDidChange];
+}
+
+- (CGFloat)rowHeight
+{
+    switch (self.rowDensity) {
+        case HyklRowDensityCompact: return 22.0;
+        case HyklRowDensityBalanced: return 26.0;
+        case HyklRowDensityComfortable: return 30.0;
+    }
+    return 26.0;
 }
 
 - (void)setRowHeight:(CGFloat)height
 {
-    CGFloat normalized = height < 24.0 ? 22.0 : (height < 28.0 ? 26.0 : 30.0);
-    if (_rowHeight != normalized) {
-        _rowHeight = normalized;
-        [self persistAndNotify];
+    HyklRowDensity density = height < 24.0 ? HyklRowDensityCompact
+        : (height < 28.0 ? HyklRowDensityBalanced : HyklRowDensityComfortable);
+    [self setRowDensity:density];
+}
+
+- (HyklIconStyle)iconStyle
+{
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if ([defaults objectForKey:kHyklIconStyleKey] == nil) {
+        return HyklIconStyleMinimal;
     }
+    return [defaults integerForKey:kHyklIconStyleKey] == HyklIconStyleSystem
+        ? HyklIconStyleSystem : HyklIconStyleMinimal;
+}
+
+- (void)setIconStyle:(HyklIconStyle)style
+{
+    HyklIconStyle normalized = style == HyklIconStyleSystem
+        ? HyklIconStyleSystem : HyklIconStyleMinimal;
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    BOOL stored = [defaults objectForKey:kHyklIconStyleKey] != nil;
+    if (stored && self.iconStyle == normalized) {
+        return;
+    }
+    [defaults setInteger:normalized forKey:kHyklIconStyleKey];
+    [self notifyThemeDidChange];
+}
+
+- (HyklTypography)typography
+{
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if ([defaults objectForKey:kHyklTypographyKey] != nil) {
+        NSInteger value = [defaults integerForKey:kHyklTypographyKey];
+        if (value == HyklTypographyRounded) {
+            return HyklTypographyRounded;
+        }
+        if (value == HyklTypographyMono) {
+            return HyklTypographyMono;
+        }
+        return HyklTypographySystem;
+    }
+    if ([defaults objectForKey:kHyklMonoUIKey] != nil
+        && [defaults boolForKey:kHyklMonoUIKey]) {
+        return HyklTypographyMono;
+    }
+    return HyklTypographySystem;
+}
+
+- (void)setTypography:(HyklTypography)typography
+{
+    HyklTypography normalized = HyklTypographySystem;
+    if (typography == HyklTypographyRounded) {
+        normalized = HyklTypographyRounded;
+    } else if (typography == HyklTypographyMono) {
+        normalized = HyklTypographyMono;
+    }
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    BOOL stored = [defaults objectForKey:kHyklTypographyKey] != nil;
+    if (stored && self.typography == normalized) {
+        return;
+    }
+    [defaults setInteger:normalized forKey:kHyklTypographyKey];
+    [defaults removeObjectForKey:kHyklMonoUIKey];
+    [self notifyThemeDidChange];
+}
+
+- (BOOL)monoUI
+{
+    return self.typography == HyklTypographyMono;
 }
 
 - (void)setMonoUI:(BOOL)monoUI
 {
-    if (_monoUI != monoUI) {
-        _monoUI = monoUI;
-        [self persistAndNotify];
-    }
+    [self setTypography:monoUI ? HyklTypographyMono : HyklTypographySystem];
+}
+
+- (BOOL)borderlessWindow
+{
+    return [[NSUserDefaults standardUserDefaults] boolForKey:kHyklBorderlessWindowKey];
 }
 
 - (void)setBorderlessWindow:(BOOL)borderless
 {
-    if (_borderlessWindow != borderless) {
-        _borderlessWindow = borderless;
-        [self persistAndNotify];
+    if (self.borderlessWindow == borderless) {
+        return;
     }
+    [[NSUserDefaults standardUserDefaults] setBool:borderless forKey:kHyklBorderlessWindowKey];
+    [self notifyThemeDidChange];
+}
+
+- (NSArray<NSString *> *)pinnedPaths
+{
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSArray *stored = [defaults arrayForKey:kHyklPinnedPathsKey];
+    NSMutableArray<NSString *> *pins = [NSMutableArray arrayWithCapacity:9];
+    for (NSUInteger i = 0; i < 9; i++) {
+        NSString *path = @"";
+        if (stored != nil && i < stored.count && [stored[i] isKindOfClass:[NSString class]]) {
+            path = stored[i];
+        } else if (stored == nil) {
+            path = kDefaultPins[i];
+        }
+        [pins addObject:path];
+    }
+    return [pins copy];
 }
 
 - (NSString *)pinnedPathAtIndex:(NSUInteger)index
 {
-    return index < self.pinnedPaths.count ? self.pinnedPaths[index] : @"";
+    NSArray<NSString *> *pins = self.pinnedPaths;
+    return index < pins.count ? pins[index] : @"";
 }
 
 - (void)setPinnedPath:(NSString *)path atIndex:(NSUInteger)index
@@ -397,33 +636,37 @@ static BOOL ParseBool(NSString *value, BOOL fallback)
         return;
     }
     NSMutableArray<NSString *> *pins = [self.pinnedPaths mutableCopy];
-    while (pins.count < 9) {
-        [pins addObject:@""];
+    NSString *clean = [path stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([pins[index] isEqualToString:clean]) {
+        return;
     }
-    NSString *clean = [path stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     pins[index] = clean;
-    self.pinnedPaths = pins;
-    [self persistAndNotify];
+    [[NSUserDefaults standardUserDefaults] setObject:[pins copy] forKey:kHyklPinnedPathsKey];
+    [self notifyThemeDidChange];
 }
 
 - (NSInteger)togglePinnedPath:(NSString *)path
 {
     NSString *standardized = [[path stringByExpandingTildeInPath] stringByStandardizingPath];
+    if (standardized.length == 0) {
+        return -1;
+    }
     NSMutableArray<NSString *> *pins = [self.pinnedPaths mutableCopy];
     for (NSUInteger i = 0; i < pins.count; i++) {
         NSString *candidate = [[pins[i] stringByExpandingTildeInPath] stringByStandardizingPath];
         if (pins[i].length > 0 && [candidate isEqualToString:standardized]) {
             pins[i] = @"";
-            self.pinnedPaths = pins;
-            [self persistAndNotify];
+            [[NSUserDefaults standardUserDefaults] setObject:[pins copy] forKey:kHyklPinnedPathsKey];
+            [self notifyThemeDidChange];
             return 0;
         }
     }
     for (NSUInteger i = 0; i < pins.count; i++) {
         if (pins[i].length == 0) {
             pins[i] = standardized;
-            self.pinnedPaths = pins;
-            [self persistAndNotify];
+            [[NSUserDefaults standardUserDefaults] setObject:[pins copy] forKey:kHyklPinnedPathsKey];
+            [self notifyThemeDidChange];
             return (NSInteger)i + 1;
         }
     }
@@ -432,68 +675,101 @@ static BOOL ParseBool(NSString *value, BOOL fallback)
 
 - (void)resetDefaults
 {
-    self.presetName = @"system";
-    self.palette = PaletteForPreset(self.presetName);
-    _cornerRadius = 4.0;
-    _rowHeight = 26.0;
-    _monoUI = NO;
-    _borderlessWindow = NO;
-    NSMutableArray<NSString *> *pins = [NSMutableArray arrayWithCapacity:9];
-    for (NSUInteger i = 0; i < 9; i++) {
-        [pins addObject:kDefaultPins[i]];
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults setDouble:4.0 forKey:kHyklCornerRadiusKey];
+    [defaults setInteger:HyklRowDensityBalanced forKey:kHyklRowDensityKey];
+    [defaults removeObjectForKey:kHyklRowHeightKey];
+    [defaults setInteger:HyklIconStyleMinimal forKey:kHyklIconStyleKey];
+    [defaults setInteger:HyklTypographySystem forKey:kHyklTypographyKey];
+    [defaults removeObjectForKey:kHyklMonoUIKey];
+    [defaults setBool:NO forKey:kHyklBorderlessWindowKey];
+    [defaults setObject:@[@"~", @"~/Desktop", @"~/Documents", @"~/Downloads", @"/tmp",
+                          @"", @"", @"", @""] forKey:kHyklPinnedPathsKey];
+    HyklTheme *defaultTheme = self.allThemes.firstObject;
+    if (defaultTheme != nil) {
+        self.currentTheme = defaultTheme;
+        [defaults setObject:defaultTheme.identifier forKey:kHyklThemeIdentifierKey];
     }
-    self.pinnedPaths = pins;
-    [self persistAndNotify];
+    [self notifyThemeDidChange];
 }
 
-- (void)saveConfiguration
+static NSFont *ThemeFontWithTypography(CGFloat size, NSFontWeight weight,
+                                      HyklTypography typography)
 {
-    NSString *directory = self.configurationPath.stringByDeletingLastPathComponent;
-    NSDictionary *attributes = @{ NSFilePosixPermissions : @0700 };
-    [[NSFileManager defaultManager] createDirectoryAtPath:directory
-                              withIntermediateDirectories:YES
-                                               attributes:attributes
-                                                    error:nil];
-    (void)chmod(directory.fileSystemRepresentation, 0700);
-
-    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithCapacity:24];
-    [lines addObject:[@"preset=" stringByAppendingString:self.presetName]];
-    NSDictionary<NSString *, NSString *> *hexValues = [self hexValuesForPalette:self.palette];
-    for (NSUInteger i = 0; i < 8; i++) {
-        [lines addObject:[NSString stringWithFormat:@"%@=%@", kPaletteTokens[i], hexValues[kPaletteTokens[i]]]];
+    NSFont *base = [NSFont systemFontOfSize:size weight:weight];
+    if (base == nil) {
+        return nil;
     }
-    [lines addObject:[NSString stringWithFormat:@"corner_radius=%.0f", self.cornerRadius]];
-    [lines addObject:[NSString stringWithFormat:@"row_height=%.0f", self.rowHeight]];
-    [lines addObject:[NSString stringWithFormat:@"mono_ui=%@", self.monoUI ? @"true" : @"false"]];
-    [lines addObject:[NSString stringWithFormat:@"borderless_window=%@", self.borderlessWindow ? @"true" : @"false"]];
-    for (NSUInteger i = 0; i < 9; i++) {
-        [lines addObject:[NSString stringWithFormat:@"pin_%lu=%@", (unsigned long)(i + 1),
-                         [self pinnedPathAtIndex:i] ?: @""]];
+    if (typography == HyklTypographyMono) {
+        NSFontDescriptor *descriptor =
+            [base.fontDescriptor fontDescriptorWithDesign:NSFontDescriptorSystemDesignMonospaced];
+        NSFont *font = descriptor != nil
+            ? [NSFont fontWithDescriptor:descriptor size:size] : nil;
+        return font ?: [NSFont monospacedSystemFontOfSize:size weight:weight];
     }
-    NSString *contents = [[lines componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"];
-    NSData *data = [contents dataUsingEncoding:NSUTF8StringEncoding];
-    if (data != nil) {
-        (void)[data writeToURL:[NSURL fileURLWithPath:self.configurationPath]
-                       options:NSDataWritingAtomic
-                         error:nil];
-        (void)chmod(self.configurationPath.fileSystemRepresentation, 0600);
+    NSFontDescriptorSystemDesign design = typography == HyklTypographyRounded
+        ? NSFontDescriptorSystemDesignRounded : NSFontDescriptorSystemDesignDefault;
+    NSFontDescriptor *descriptor = [base.fontDescriptor fontDescriptorWithDesign:design];
+    if (descriptor != nil) {
+        NSFont *font = [NSFont fontWithDescriptor:descriptor size:size];
+        if (font != nil) {
+            return font;
+        }
     }
+    return base;
 }
 
-- (void)observeValueForKeyPath:(NSString *)keyPath
-                      ofObject:(id)object
-                        change:(NSDictionary<NSKeyValueChangeKey, id> *)change
-                       context:(void *)context
++ (NSFont *)uiFont
 {
-    (void)change;
-    (void)context;
-    if (object == NSApp && [keyPath isEqualToString:@"effectiveAppearance"]
-        && [self.presetName isEqualToString:@"system"]) {
-        self.palette = PaletteForPreset(@"system");
-        [[NSNotificationCenter defaultCenter] postNotificationName:HyklThemeDidChangeNotification object:self];
-        return;
-    }
-    [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+    return ThemeFontWithTypography(12.5, NSFontWeightRegular,
+                                   ThemeManager.sharedManager.typography);
 }
+
++ (NSFont *)uiSmallFont
+{
+    return ThemeFontWithTypography(12.0, NSFontWeightRegular,
+                                   ThemeManager.sharedManager.typography);
+}
+
++ (NSFont *)monoFont
+{
+    return [NSFont monospacedSystemFontOfSize:11.0 weight:NSFontWeightRegular];
+}
+
++ (NSFont *)badgeFont
+{
+    return [NSFont monospacedSystemFontOfSize:9.5 weight:NSFontWeightMedium];
+}
+
+- (NSFont *)uiFont
+{
+    return ThemeFontWithTypography(12.5, NSFontWeightRegular, self.typography);
+}
+
+- (NSFont *)uiSmallFont
+{
+    return ThemeFontWithTypography(12.0, NSFontWeightRegular, self.typography);
+}
+
+- (NSFont *)monoFont { return [ThemeManager monoFont]; }
+- (NSFont *)badgeFont { return [ThemeManager badgeFont]; }
+
++ (CGFloat)titlebarH { return 36.0; }
++ (CGFloat)tabbarH { return 26.0; }
++ (CGFloat)pathbarH { return 28.0; }
++ (CGFloat)filterbarH { return 28.0; }
++ (CGFloat)colHeaderH { return 22.0; }
++ (CGFloat)rowH { return 24.0; }
++ (CGFloat)statusbarH { return 24.0; }
++ (CGFloat)padX { return 10.0; }
+
+- (CGFloat)titlebarH { return [ThemeManager titlebarH]; }
+- (CGFloat)tabbarH { return [ThemeManager tabbarH]; }
+- (CGFloat)pathbarH { return [ThemeManager pathbarH]; }
+- (CGFloat)filterbarH { return [ThemeManager filterbarH]; }
+- (CGFloat)colHeaderH { return [ThemeManager colHeaderH]; }
+- (CGFloat)rowH { return [ThemeManager rowH]; }
+- (CGFloat)statusbarH { return [ThemeManager statusbarH]; }
+- (CGFloat)padX { return [ThemeManager padX]; }
 
 @end

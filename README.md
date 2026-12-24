@@ -4,6 +4,14 @@ Native dual-pane file manager for macOS written in C17 and AppKit.
 
 Built because Finder is slow to navigate from the keyboard, and terminal file managers break macOS ergonomics (Quick Look, native drag/drop, proper rendering). No Electron, no SwiftUI bloat, no external dependencies, no blur or animations.
 
+## Quick Install
+
+```sh
+curl -fsSL https://murkatimka.github.io/install.sh | sh -s -- hykl
+```
+
+> Builds and installs Universal Binary (`arm64` + `x86_64`) to `/Applications/Hykl.app`. Requires macOS 12+ and Xcode Command Line Tools (`xcode-select --install`).
+
 ## Numbers
 
 Measured on `/usr/bin` (924 entries) via `./build/hykl-test bench /usr/bin`:

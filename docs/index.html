@@ -1,0 +1,2118 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="braun-graphite">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hykl — Native Dual-Pane File Manager for macOS</title>
+  <meta name="description" content="Native dual-pane file manager for macOS. C17 core, Objective-C AppKit UI, Universal Binary arm64/x86_64, zero external dependencies." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect x='50' y='50' width='412' height='412' rx='92' fill='%23F2F1EC' stroke='%23D2D0C6' stroke-width='1.5'/%3E%3Crect x='114' y='126' width='46' height='260' fill='%23141413'/%3E%3Crect x='352' y='126' width='46' height='260' fill='%23141413'/%3E%3Crect x='255' y='126' width='2' height='260' fill='%23C7C5BB'/%3E%3Crect x='114' y='234' width='141' height='44' fill='%23141413'/%3E%3Crect x='257' y='234' width='141' height='44' fill='%23D92D20'/%3E%3Crect x='176' y='148' width='60' height='6' fill='%23A8A69D'/%3E%3Crect x='176' y='168' width='42' height='6' fill='%23A8A69D'/%3E%3Crect x='176' y='338' width='54' height='6' fill='%23A8A69D'/%3E%3Crect x='176' y='358' width='36' height='6' fill='%23A8A69D'/%3E%3Crect x='276' y='148' width='56' height='6' fill='%23A8A69D'/%3E%3Crect x='276' y='168' width='44' height='6' fill='%23A8A69D'/%3E%3Crect x='276' y='338' width='48' height='6' fill='%23A8A69D'/%3E%3Crect x='276' y='358' width='60' height='6' fill='%23A8A69D'/%3E%3Ccircle cx='375' cy='96' r='5' fill='%23141413' opacity='0.25'/%3E%3C/svg%3E" />
+
+  <style>
+    /* =========================================================================
+       01. DESIGN TOKENS & LIVE THEMES (DEFAULT: BRAUN GRAPHITE)
+       Strictly flat, 1px hairline borders, zero blur, zero gradients, zero shadow.
+       ========================================================================= */
+    :root,
+    [data-theme="braun-graphite"] {
+      --bg: #161615;
+      --surface: #1D1D1B;
+      --surface-alt: #232320;
+      --hairline: #2E2E2A;
+      --hairline-strong: #42423D;
+      --ink: #EEEDE8;
+      --muted: #8E8D86;
+      --accent: #D92D20;
+      --accent-ink: #FFFFFF;
+    }
+
+    [data-theme="green-terminal"] {
+      --bg: #090D0A;
+      --surface: #0E1510;
+      --surface-alt: #131D16;
+      --hairline: #1E3323;
+      --hairline-strong: #2E5236;
+      --ink: #D6F5DD;
+      --muted: #5C8A67;
+      --accent: #00E65B;
+      --accent-ink: #07120A;
+    }
+
+    [data-theme="nord"] {
+      --bg: #2E3440;
+      --surface: #353C4A;
+      --surface-alt: #3B4252;
+      --hairline: #434C5E;
+      --hairline-strong: #556178;
+      --ink: #ECEFF4;
+      --muted: #8F9BB0;
+      --accent: #88C0D0;
+      --accent-ink: #1C2129;
+    }
+
+    [data-theme="carbon-mono"] {
+      --bg: #0E0E0E;
+      --surface: #151515;
+      --surface-alt: #1C1C1C;
+      --hairline: #2A2A2A;
+      --hairline-strong: #404040;
+      --ink: #F5F5F5;
+      --muted: #808080;
+      --accent: #FFFFFF;
+      --accent-ink: #0E0E0E;
+    }
+
+    [data-theme="solarized-paper"] {
+      --bg: #F4F3EE;
+      --surface: #FFFFFF;
+      --surface-alt: #ECEAE2;
+      --hairline: #D8D6CE;
+      --hairline-strong: #BDBAB0;
+      --ink: #141413;
+      --muted: #6F6E68;
+      --accent: #D92D20;
+      --accent-ink: #FFFFFF;
+    }
+
+    [data-theme="one-bit"] {
+      --bg: #000000;
+      --surface: #000000;
+      --surface-alt: #000000;
+      --hairline: #FFFFFF;
+      --hairline-strong: #FFFFFF;
+      --ink: #FFFFFF;
+      --muted: #A0A0A0;
+      --accent: #FFFFFF;
+      --accent-ink: #000000;
+    }
+
+    /* =========================================================================
+       02. BASE & MOBILE-FIRST ZERO-OVERFLOW RESET
+       ========================================================================= */
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      width: 100%;
+      max-width: 100%;
+      overflow-x: clip;
+      margin: 0;
+      padding: 0;
+      background-color: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    h1, h2, h3, p, ul, pre, figure {
+      margin: 0;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+      overflow-wrap: anywhere;
+    }
+
+    code {
+      overflow-wrap: anywhere;
+    }
+
+    button {
+      font: inherit;
+      color: inherit;
+      background: transparent;
+      border: none;
+      padding: 0;
+      cursor: pointer;
+    }
+
+    svg {
+      display: block;
+      width: 100%;
+      max-width: 100%;
+      height: auto;
+    }
+
+    header, main, footer, section, article, aside, div, pre {
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .mono {
+      font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+    }
+
+    /* =========================================================================
+       03. LAYOUT SHELL & SECTION CHROME
+       ========================================================================= */
+    .shell {
+      width: 100%;
+      max-width: 1160px;
+      margin: 0 auto;
+    }
+
+    .section {
+      border-bottom: 1px solid var(--hairline);
+    }
+
+    .section-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 4px 12px;
+      padding: 12px 16px;
+      background-color: var(--surface-alt);
+      border-bottom: 1px solid var(--hairline);
+    }
+
+    .section-kicker {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+
+    .section-kicker span {
+      color: var(--accent);
+    }
+
+    .section-meta {
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    /* =========================================================================
+       04. MASTHEAD
+       ========================================================================= */
+    .masthead {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background-color: var(--bg);
+      border-bottom: 1px solid var(--hairline);
+    }
+
+    .masthead-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 16px;
+      padding: 12px 16px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-icon {
+      width: 28px;
+      height: 28px;
+      flex-shrink: 0;
+    }
+
+    .brand-wordmark {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+    }
+
+    .brand-ver {
+      font-size: 10px;
+      color: var(--muted);
+      border: 1px solid var(--hairline);
+      padding: 2px 6px;
+      letter-spacing: 0.04em;
+    }
+
+    .nav-links {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px 18px;
+      font-size: 11px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    .nav-links a:hover {
+      color: var(--ink);
+    }
+
+    .nav-links a.nav-cta {
+      color: var(--ink);
+      border: 1px solid var(--hairline-strong);
+      padding: 4px 9px;
+      background-color: var(--surface);
+    }
+
+    .nav-links a.nav-cta:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* =========================================================================
+       05. HERO & LIVE THEME SWITCHER
+       ========================================================================= */
+    .hero {
+      padding: 28px 16px 32px;
+      border-bottom: 1px solid var(--hairline);
+    }
+
+    .hero-top {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      margin-bottom: 24px;
+    }
+
+    .hero-copy {
+      max-width: 680px;
+    }
+
+    .hero-title {
+      font-size: clamp(1.65rem, 5.2vw, 2.55rem);
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      line-height: 1.12;
+      margin-bottom: 10px;
+    }
+
+    .hero-sub {
+      font-size: 14px;
+      color: var(--muted);
+      line-height: 1.55;
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 9px 14px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      border: 1px solid var(--hairline-strong);
+      background-color: var(--surface);
+      color: var(--ink);
+      transition: background-color 0.1s ease, color 0.1s ease, border-color 0.1s ease;
+    }
+
+    .btn:hover {
+      border-color: var(--accent);
+    }
+
+    .btn-primary {
+      background-color: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-ink);
+    }
+
+    .btn-primary:hover {
+      opacity: 0.9;
+    }
+
+    /* Theme Switcher Strip */
+    .theme-bar {
+      border: 1px solid var(--hairline-strong);
+      background-color: var(--surface);
+      margin-bottom: 16px;
+    }
+
+    .theme-bar-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--hairline);
+      background-color: var(--surface-alt);
+      font-size: 10px;
+      color: var(--muted);
+      letter-spacing: 0.04em;
+    }
+
+    .theme-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .theme-btn {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 9px 10px;
+      font-size: 11px;
+      color: var(--muted);
+      border-right: 1px solid var(--hairline);
+      border-bottom: 1px solid var(--hairline);
+      text-align: left;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .theme-btn:nth-child(2n) {
+      border-right: none;
+    }
+
+    .theme-btn:nth-last-child(-n+2) {
+      border-bottom: none;
+    }
+
+    .theme-btn:hover {
+      color: var(--ink);
+      background-color: var(--surface-alt);
+    }
+
+    .theme-btn.active {
+      background-color: var(--accent);
+      color: var(--accent-ink);
+      font-weight: 600;
+    }
+
+    .theme-dot {
+      width: 8px;
+      height: 8px;
+      border: 1px solid currentColor;
+      flex-shrink: 0;
+    }
+
+    @media (min-width: 381px) and (max-width: 859px) {
+      .theme-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .theme-btn:nth-child(2n) {
+        border-right: 1px solid var(--hairline);
+      }
+      .theme-btn:nth-child(3n) {
+        border-right: none;
+      }
+      .theme-btn:nth-last-child(-n+2) {
+        border-bottom: 1px solid var(--hairline);
+      }
+      .theme-btn:nth-last-child(-n+3) {
+        border-bottom: none;
+      }
+    }
+
+    /* =========================================================================
+       06. INTERACTIVE MINI-HYKL PREVIEW
+       ========================================================================= */
+    .hykl-window {
+      position: relative;
+      border: 1px solid var(--hairline-strong);
+      background-color: var(--surface);
+      font-size: 12px;
+    }
+
+    .hykl-titlebar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--hairline);
+      background-color: var(--surface-alt);
+      font-size: 11px;
+    }
+
+    .hykl-dots {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .hykl-dot {
+      width: 8px;
+      height: 8px;
+      border: 1px solid var(--hairline-strong);
+    }
+
+    .hykl-dot.active {
+      background-color: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .hykl-win-meta {
+      color: var(--muted);
+      font-size: 10px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Mobile Segmented Pane Switcher (hidden on desktop >= 860px) */
+    .mobile-pane-switch {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      border-bottom: 1px solid var(--hairline);
+      background-color: var(--bg);
+    }
+
+    .pane-toggle-btn {
+      padding: 8px 10px;
+      font-size: 11px;
+      color: var(--muted);
+      border-right: 1px solid var(--hairline);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      text-align: left;
+    }
+
+    .pane-toggle-btn:last-child {
+      border-right: none;
+    }
+
+    .pane-toggle-btn.active {
+      background-color: var(--surface-alt);
+      color: var(--ink);
+      font-weight: 600;
+      box-shadow: inset 0 -2px 0 var(--accent);
+    }
+
+    /* Panes Container */
+    .hykl-panes {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .hykl-pane {
+      display: none;
+      flex-direction: column;
+      min-height: 290px;
+    }
+
+    .hykl-pane.is-active {
+      display: flex;
+    }
+
+    .pane-tabs {
+      display: flex;
+      border-bottom: 1px solid var(--hairline);
+      background-color: var(--bg);
+      overflow-x: auto;
+    }
+
+    .pane-tab {
+      padding: 6px 10px;
+      font-size: 11px;
+      color: var(--muted);
+      border-right: 1px solid var(--hairline);
+      white-space: nowrap;
+    }
+
+    .pane-tab.active {
+      background-color: var(--surface);
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .pane-path {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--hairline);
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .pane-path-text {
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .pane-badge {
+      font-size: 9px;
+      padding: 1px 5px;
+      border: 1px solid var(--hairline-strong);
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+
+    .hykl-pane.is-active .pane-badge {
+      background-color: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-ink);
+      font-weight: 600;
+    }
+
+    .pane-list {
+      flex: 1;
+      padding: 4px 0;
+    }
+
+    .file-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      gap: 10px;
+      align-items: center;
+      padding: 6px 10px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+
+    .file-row:hover {
+      background-color: var(--surface-alt);
+    }
+
+    .file-row.selected {
+      background-color: var(--surface-alt);
+      outline: 1px solid var(--hairline-strong);
+      outline-offset: -1px;
+    }
+
+    .hykl-pane.is-active .file-row.selected {
+      background-color: var(--accent);
+      color: var(--accent-ink);
+      outline: none;
+    }
+
+    .hykl-pane.is-active .file-row.selected .file-size,
+    .hykl-pane.is-active .file-row.selected .file-perm {
+      color: var(--accent-ink);
+      opacity: 0.9;
+    }
+
+    .file-name {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .file-size {
+      font-size: 11px;
+      color: var(--muted);
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .file-perm {
+      display: none;
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .pane-foot {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      border-top: 1px solid var(--hairline);
+      background-color: var(--bg);
+      font-size: 10px;
+      color: var(--muted);
+    }
+
+    /* Live Filter Bar */
+    .filter-bar {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 10px;
+      border-top: 1px solid var(--accent);
+      background-color: var(--bg);
+    }
+
+    .filter-bar.open {
+      display: flex;
+    }
+
+    .filter-prompt {
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    .filter-input {
+      flex: 1;
+      min-width: 0;
+      background: transparent;
+      border: none;
+      color: var(--ink);
+      font-family: inherit;
+      font-size: 12px;
+      outline: none;
+    }
+
+    /* Quick Look Inline Preview Drawer */
+    .quicklook-drawer {
+      display: none;
+      border-top: 1px solid var(--hairline-strong);
+      background-color: var(--bg);
+      padding: 12px;
+    }
+
+    .quicklook-drawer.open {
+      display: block;
+    }
+
+    .ql-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .ql-head strong {
+      color: var(--ink);
+    }
+
+    .ql-code {
+      overflow-x: auto;
+      white-space: pre;
+      padding: 10px;
+      border: 1px solid var(--hairline);
+      background-color: var(--surface);
+      font-size: 11px;
+      line-height: 1.5;
+      color: var(--ink);
+    }
+
+    /* Interactive Touch & Keybar */
+    .hykl-keybar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 8px 10px;
+      border-top: 1px solid var(--hairline);
+      background-color: var(--surface-alt);
+    }
+
+    .keybar-btns {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .key-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 8px;
+      font-size: 11px;
+      border: 1px solid var(--hairline-strong);
+      background-color: var(--surface);
+      color: var(--ink);
+    }
+
+    .key-btn:hover {
+      border-color: var(--accent);
+    }
+
+    .key-btn kbd {
+      font-family: inherit;
+      font-weight: 700;
+      color: var(--accent);
+    }
+
+    /* Keymap Cheat-Sheet Overlay (?) */
+    .help-overlay {
+      display: none;
+      position: absolute;
+      inset: 0;
+      z-index: 20;
+      background-color: var(--bg);
+      padding: 16px;
+      overflow-y: auto;
+    }
+
+    .help-overlay.open {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .help-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--hairline);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+
+    .help-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 8px 20px;
+    }
+
+    .help-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 0;
+      border-bottom: 1px solid var(--hairline);
+      font-size: 11px;
+    }
+
+    .help-row kbd {
+      font-family: inherit;
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    /* =========================================================================
+       07. TELEMETRY STRIP (2x2 MOBILE -> 4-COL DESKTOP)
+       ========================================================================= */
+    .telemetry-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      border-bottom: 1px solid var(--hairline);
+      background-color: var(--surface);
+    }
+
+    .tele-cell {
+      padding: 16px;
+      border-right: 1px solid var(--hairline);
+      border-bottom: 1px solid var(--hairline);
+    }
+
+    .tele-cell:nth-child(2n) {
+      border-right: none;
+    }
+
+    .tele-cell:nth-last-child(-n+2) {
+      border-bottom: none;
+    }
+
+    .tele-val {
+      font-size: clamp(1.25rem, 4.5vw, 1.85rem);
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      line-height: 1.15;
+    }
+
+    .tele-lbl {
+      margin-top: 4px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    /* =========================================================================
+       08. BENCHMARK & ARCHITECTURE SVG DIAGRAMS
+       ========================================================================= */
+    .bench-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      background-color: var(--bg);
+    }
+
+    .bench-card {
+      padding: 16px;
+      border-bottom: 1px solid var(--hairline);
+    }
+
+    .bench-card:last-child {
+      border-bottom: none;
+    }
+
+    .bench-title {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 12px;
+    }
+
+    .arch-wrap {
+      padding: 20px 16px;
+      background-color: var(--bg);
+    }
+
+    .arch-vertical {
+      display: block;
+      max-width: 360px;
+      margin: 0 auto;
+    }
+
+    .arch-horizontal {
+      display: none;
+    }
+
+    /* =========================================================================
+       09. CORE SPECIFICATIONS GRID
+       ========================================================================= */
+    .specs-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      background-color: var(--surface);
+    }
+
+    .spec-card {
+      padding: 18px 16px;
+      border-bottom: 1px solid var(--hairline);
+    }
+
+    .spec-card:last-child {
+      border-bottom: none;
+    }
+
+    .spec-key {
+      font-size: 10px;
+      color: var(--accent);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      margin-bottom: 6px;
+    }
+
+    .spec-title {
+      font-size: 14px;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+
+    .spec-desc {
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.55;
+    }
+
+    /* =========================================================================
+       10. SCREENSHOTS FRAME SECTION
+       ========================================================================= */
+    .shots-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      background-color: var(--bg);
+    }
+
+    .shot-slot {
+      padding: 16px;
+      border-bottom: 1px solid var(--hairline);
+    }
+
+    .shot-slot:last-child {
+      border-bottom: none;
+    }
+
+    .shot-frame {
+      border: 1px solid var(--hairline-strong);
+      background-color: var(--surface);
+      aspect-ratio: 16 / 10;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      text-align: center;
+      gap: 6px;
+    }
+
+    .shot-frame img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .shot-caption {
+      margin-top: 8px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    /* =========================================================================
+       11. BUILD & INSTALL
+       ========================================================================= */
+    .install-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      background-color: var(--surface);
+    }
+
+    .install-col {
+      padding: 18px 16px;
+      border-bottom: 1px solid var(--hairline);
+    }
+
+    .install-col:last-child {
+      border-bottom: none;
+    }
+
+    .install-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .install-title {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+
+    .copy-btn {
+      font-size: 10px;
+      padding: 4px 8px;
+      border: 1px solid var(--hairline-strong);
+      color: var(--muted);
+      background-color: var(--bg);
+    }
+
+    .copy-btn:hover,
+    .copy-btn.copied {
+      background-color: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-ink);
+    }
+
+    .code-block {
+      width: 100%;
+      max-width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      white-space: pre;
+      padding: 12px;
+      border: 1px solid var(--hairline);
+      background-color: var(--bg);
+      font-size: 12px;
+      line-height: 1.55;
+      color: var(--ink);
+    }
+
+    /* =========================================================================
+       12. ECOSYSTEM STRIP & FOOTER
+       ========================================================================= */
+    .eco-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      background-color: var(--surface);
+    }
+
+    .eco-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 16px;
+      border-bottom: 1px solid var(--hairline);
+    }
+
+    .eco-card:last-child {
+      border-bottom: none;
+    }
+
+    .eco-card.is-current {
+      background-color: var(--surface-alt);
+    }
+
+    .eco-name {
+      font-size: 13px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .eco-badge {
+      font-size: 9px;
+      padding: 1px 5px;
+      border: 1px solid var(--accent);
+      color: var(--accent);
+      text-transform: uppercase;
+    }
+
+    .eco-desc {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .eco-arrow {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .site-footer {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px 16px;
+      padding: 16px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .site-footer a {
+      color: var(--ink);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
+    /* =========================================================================
+       13. RESPONSIVE BREAKPOINTS (TABLET & DESKTOP)
+       ========================================================================= */
+    @media (min-width: 720px) {
+      .arch-vertical {
+        display: none;
+      }
+      .arch-horizontal {
+        display: block;
+      }
+      .help-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (min-width: 768px) {
+      .bench-grid,
+      .shots-grid,
+      .install-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .bench-card,
+      .shot-slot,
+      .install-col {
+        border-bottom: none;
+        border-right: 1px solid var(--hairline);
+      }
+      .bench-card:last-child,
+      .shot-slot:last-child,
+      .install-col:last-child {
+        border-right: none;
+      }
+      .specs-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .spec-card {
+        border-right: 1px solid var(--hairline);
+      }
+      .spec-card:nth-child(2n) {
+        border-right: none;
+      }
+      .spec-card:nth-last-child(-n+2) {
+        border-bottom: none;
+      }
+    }
+
+    @media (min-width: 860px) {
+      .shell-bordered {
+        border-left: 1px solid var(--hairline);
+        border-right: 1px solid var(--hairline);
+      }
+      .masthead-inner {
+        padding: 12px 24px;
+      }
+      .hero {
+        padding: 36px 24px 40px;
+      }
+      .hero-top {
+        flex-direction: row;
+        align-items: flex-end;
+        justify-content: space-between;
+      }
+      .theme-grid {
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+      }
+      .theme-btn {
+        border-bottom: none !important;
+        border-right: 1px solid var(--hairline) !important;
+      }
+      .theme-btn:last-child {
+        border-right: none !important;
+      }
+      .mobile-pane-switch {
+        display: none;
+      }
+      .hykl-panes {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .hykl-pane {
+        display: flex;
+      }
+      .hykl-pane:first-child {
+        border-right: 1px solid var(--hairline);
+      }
+      .file-perm {
+        display: inline;
+      }
+      .telemetry-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+      }
+      .tele-cell {
+        padding: 20px 24px;
+        border-bottom: none;
+        border-right: 1px solid var(--hairline) !important;
+      }
+      .tele-cell:last-child {
+        border-right: none !important;
+      }
+      .section-head {
+        padding: 14px 24px;
+      }
+      .bench-card,
+      .arch-wrap,
+      .shot-slot,
+      .install-col {
+        padding: 24px;
+      }
+      .specs-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .spec-card {
+        padding: 22px 24px;
+        border-right: 1px solid var(--hairline) !important;
+        border-bottom: 1px solid var(--hairline) !important;
+      }
+      .spec-card:nth-child(3n) {
+        border-right: none !important;
+      }
+      .spec-card:nth-last-child(-n+3) {
+        border-bottom: none !important;
+      }
+      .eco-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .eco-card {
+        padding: 20px 24px;
+        border-bottom: none;
+        border-right: 1px solid var(--hairline);
+      }
+      .eco-card:last-child {
+        border-right: none;
+      }
+      .site-footer {
+        padding: 18px 24px;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- =========================================================================
+       MASTHEAD
+       ========================================================================= -->
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <a href="#top" class="brand">
+        <!-- Approved H-INDEX Icon with Signal Red Accent -->
+        <svg class="brand-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" aria-label="Hykl icon">
+          <rect x="50" y="50" width="412" height="412" rx="92" fill="#F2F1EC" stroke="#D2D0C6" stroke-width="1.5"/>
+          <rect x="114" y="126" width="46" height="260" fill="#141413"/>
+          <rect x="352" y="126" width="46" height="260" fill="#141413"/>
+          <rect x="255" y="126" width="2" height="260" fill="#C7C5BB"/>
+          <rect x="114" y="234" width="141" height="44" fill="#141413"/>
+          <rect x="257" y="234" width="141" height="44" fill="#D92D20"/>
+          <rect x="176" y="148" width="60" height="6" fill="#A8A69D"/>
+          <rect x="176" y="168" width="42" height="6" fill="#A8A69D"/>
+          <rect x="176" y="338" width="54" height="6" fill="#A8A69D"/>
+          <rect x="176" y="358" width="36" height="6" fill="#A8A69D"/>
+          <rect x="276" y="148" width="56" height="6" fill="#A8A69D"/>
+          <rect x="276" y="168" width="44" height="6" fill="#A8A69D"/>
+          <rect x="276" y="338" width="48" height="6" fill="#A8A69D"/>
+          <rect x="276" y="358" width="60" height="6" fill="#A8A69D"/>
+          <circle cx="375" cy="96" r="5" fill="#141413" opacity="0.25"/>
+        </svg>
+        <span class="brand-wordmark mono">HYKL</span>
+        <span class="brand-ver mono" data-meta="version">v0.4.0</span>
+      </a>
+
+      <nav class="nav-links mono" aria-label="Primary Navigation">
+        <a href="#benchmark">Benchmark</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#install">Install</a>
+        <a class="nav-cta" data-link="github" href="https://github.com/murkatimka/hykl" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="shell shell-bordered">
+
+    <!-- =======================================================================
+         HERO + LIVE THEME SWITCHER + INTERACTIVE MINI-HYKL
+         ======================================================================= -->
+    <section class="hero">
+      <div class="hero-top">
+        <div class="hero-copy">
+          <h1 class="hero-title">Native dual-pane file manager for macOS.</h1>
+          <p class="hero-sub">C17 core, Objective-C AppKit UI, zero external dependencies. Strictly flat 1px geometry for Universal Binary (<span data-meta="arch">arm64/x86_64</span>, <span data-meta="macos">macOS 12+</span>).</p>
+        </div>
+
+        <div class="hero-actions mono">
+          <a class="btn btn-primary" data-link="releases" href="https://github.com/murkatimka/hykl/releases" target="_blank" rel="noopener">Download Release</a>
+          <a class="btn" data-link="github" href="https://github.com/murkatimka/hykl" target="_blank" rel="noopener">Source on GitHub</a>
+        </div>
+      </div>
+
+      <!-- 6-Theme Live Switcher -->
+      <div class="theme-bar mono">
+        <div class="theme-bar-head">
+          <span>~/.config/hykl/theme</span>
+          <span id="themeReadout">braun-graphite</span>
+        </div>
+        <div class="theme-grid" role="group" aria-label="Live Theme Switcher">
+          <button type="button" class="theme-btn active" data-theme-id="braun-graphite"><span class="theme-dot" style="background:#D92D20;"></span>Braun Graphite</button>
+          <button type="button" class="theme-btn" data-theme-id="green-terminal"><span class="theme-dot" style="background:#00E65B;"></span>Green Terminal</button>
+          <button type="button" class="theme-btn" data-theme-id="nord"><span class="theme-dot" style="background:#88C0D0;"></span>Nord</button>
+          <button type="button" class="theme-btn" data-theme-id="carbon-mono"><span class="theme-dot" style="background:#FFFFFF;"></span>Carbon Mono</button>
+          <button type="button" class="theme-btn" data-theme-id="solarized-paper"><span class="theme-dot" style="background:#F4F3EE;"></span>Solarized Paper</button>
+          <button type="button" class="theme-btn" data-theme-id="one-bit"><span class="theme-dot" style="background:#000000;"></span>1-Bit</button>
+        </div>
+      </div>
+
+      <!-- Interactive Mini-Hykl Window -->
+      <div class="hykl-window mono" id="miniHykl">
+        <div class="hykl-titlebar">
+          <span class="hykl-dots" aria-hidden="true">
+            <span class="hykl-dot active"></span>
+            <span class="hykl-dot"></span>
+            <span class="hykl-dot"></span>
+          </span>
+          <span class="hykl-win-meta">HYKL · NATIVE MINIMAL · EN/RU/UA KEYCODE ROUTER</span>
+        </div>
+
+        <!-- Mobile Segmented Pane Toggle -->
+        <div class="mobile-pane-switch" role="tablist" aria-label="Active Pane">
+          <button type="button" class="pane-toggle-btn active" data-select-pane="0">PANE A: ~/src/hykl</button>
+          <button type="button" class="pane-toggle-btn" data-select-pane="1">PANE B: /usr/bin</button>
+        </div>
+
+        <!-- Dual Panes -->
+        <div class="hykl-panes">
+          <!-- Pane A -->
+          <div class="hykl-pane is-active" data-pane="0">
+            <div class="pane-tabs" id="tabs-0"></div>
+            <div class="pane-path">
+              <span class="pane-path-text" id="path-0"></span>
+              <span class="pane-badge" id="badge-0">FOCUS</span>
+            </div>
+            <div class="pane-list" id="list-0" role="listbox" aria-label="Left Pane Files"></div>
+            <div class="pane-foot">
+              <span id="foot-left-0"></span>
+              <span id="foot-right-0"></span>
+            </div>
+          </div>
+
+          <!-- Pane B -->
+          <div class="hykl-pane" data-pane="1">
+            <div class="pane-tabs" id="tabs-1"></div>
+            <div class="pane-path">
+              <span class="pane-path-text" id="path-1"></span>
+              <span class="pane-badge" id="badge-1">IDLE</span>
+            </div>
+            <div class="pane-list" id="list-1" role="listbox" aria-label="Right Pane Files"></div>
+            <div class="pane-foot">
+              <span id="foot-left-1"></span>
+              <span id="foot-right-1"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Incremental Filter Bar (/) -->
+        <div class="filter-bar" id="filterBar">
+          <span class="filter-prompt">/</span>
+          <input type="text" class="filter-input" id="filterInput" placeholder="Filter active pane..." aria-label="Filter active pane" />
+          <button type="button" class="key-btn" id="filterClearBtn">Esc</button>
+        </div>
+
+        <!-- Quick Look Inline Preview Drawer (Space) -->
+        <div class="quicklook-drawer" id="quickLookDrawer">
+          <div class="ql-head">
+            <span>QUICK LOOK // <strong id="qlTitle">file</strong></span>
+            <button type="button" class="key-btn" id="qlCloseBtn">Close [Space]</button>
+          </div>
+          <pre class="ql-code" id="qlBody"></pre>
+        </div>
+
+        <!-- Touch & Keyboard Control Bar -->
+        <div class="hykl-keybar">
+          <div class="keybar-btns">
+            <button type="button" class="key-btn" data-action="down"><kbd>j</kbd> Down</button>
+            <button type="button" class="key-btn" data-action="up"><kbd>k</kbd> Up</button>
+            <button type="button" class="key-btn" data-action="switch"><kbd>Tab</kbd> Pane</button>
+            <button type="button" class="key-btn" data-action="filter"><kbd>/</kbd> Filter</button>
+            <button type="button" class="key-btn" data-action="quicklook"><kbd>Space</kbd> Quick Look</button>
+            <button type="button" class="key-btn" data-action="theme"><kbd>t</kbd> Theme</button>
+            <button type="button" class="key-btn" data-action="help"><kbd>?</kbd> Keys</button>
+          </div>
+        </div>
+
+        <!-- Keymap Cheat-Sheet Overlay (?) -->
+        <div class="help-overlay" id="helpOverlay" role="dialog" aria-label="Keymap Cheat Sheet">
+          <div>
+            <div class="help-head">
+              <span>HYKL KEYMAP // PHYSICAL KEYCODE ROUTER (EN / RU / UA)</span>
+              <button type="button" class="key-btn" id="helpCloseBtn">Close [Esc]</button>
+            </div>
+            <div class="help-grid">
+              <div class="help-row"><span>Move selection down / up</span><kbd>j / k</kbd></div>
+              <div class="help-row"><span>Switch active pane</span><kbd>Tab / h / l</kbd></div>
+              <div class="help-row"><span>Live incremental filter</span><kbd>/</kbd></div>
+              <div class="help-row"><span>Quick Look preview</span><kbd>Space</kbd></div>
+              <div class="help-row"><span>Spotlight + recursive search</span><kbd>f</kbd></div>
+              <div class="help-row"><span>Batch Rename</span><kbd>Cmd+Shift+B</kbd></div>
+              <div class="help-row"><span>Cycle live theme</span><kbd>t</kbd></div>
+              <div class="help-row"><span>Toggle this keymap overlay</span><kbd>?</kbd></div>
+            </div>
+          </div>
+          <div class="section-meta">Physical keycodes ensure shortcuts work identically across EN, RU, and UA keyboard layouts.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =======================================================================
+         TELEMETRY STRIP
+         ======================================================================= -->
+    <section class="telemetry-grid mono" aria-label="Benchmark Telemetry">
+      <div class="tele-cell">
+        <div class="tele-val">2.16 ms</div>
+        <div class="tele-lbl">Read (/usr/bin, 924 files)</div>
+      </div>
+      <div class="tele-cell">
+        <div class="tele-val">0.18 ms</div>
+        <div class="tele-lbl">Sort (Timsort / C17)</div>
+      </div>
+      <div class="tele-cell">
+        <div class="tele-val">7.72 KB</div>
+        <div class="tele-lbl">Arena Allocator</div>
+      </div>
+      <div class="tele-cell">
+        <div class="tele-val">0</div>
+        <div class="tele-lbl">External Dependencies</div>
+      </div>
+    </section>
+
+    <!-- =======================================================================
+         01 / BENCHMARK & ARENA MEMORY (TWO DEDICATED RESPONSIVE SVGS)
+         ======================================================================= -->
+    <section id="benchmark" class="section">
+      <div class="section-head mono">
+        <div class="section-kicker"><span>01</span> / BENCHMARK &amp; ARENA MEMORY</div>
+        <div class="section-meta">/USR/BIN · 924 ENTRIES · APPLE SILICON</div>
+      </div>
+
+      <div class="bench-grid">
+        <!-- SVG 1: Frame Budget Comparison -->
+        <div class="bench-card">
+          <div class="bench-title mono">Frame Budget Comparison (ms)</div>
+          <svg viewBox="0 0 460 175" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Hykl 2.34 ms total time versus 120 Hz and 60 Hz frame budgets">
+            <!-- Grid lines -->
+            <line x1="120" y1="22" x2="120" y2="140" stroke="var(--hairline-strong)" stroke-width="1"/>
+            <line x1="270" y1="22" x2="270" y2="140" stroke="var(--hairline)" stroke-width="1" stroke-dasharray="3 3"/>
+            <line x1="420" y1="22" x2="420" y2="140" stroke="var(--hairline)" stroke-width="1" stroke-dasharray="3 3"/>
+
+            <!-- Row 1: Hykl Total (2.34 ms = 2.16 read + 0.18 sort) -->
+            <text x="0" y="47" font-family="ui-monospace, monospace" font-size="11" fill="var(--ink)" font-weight="600">Hykl Total</text>
+            <rect x="120" y="32" width="39" height="22" fill="var(--accent)"/>
+            <rect x="159" y="32" width="4" height="22" fill="var(--ink)"/>
+            <text x="171" y="47" font-family="ui-monospace, monospace" font-size="11" fill="var(--ink)">2.34 ms (2.16 read + 0.18 sort)</text>
+
+            <!-- Row 2: 120 Hz Frame Budget (8.33 ms) -->
+            <text x="0" y="87" font-family="ui-monospace, monospace" font-size="11" fill="var(--muted)">120 Hz Budget</text>
+            <rect x="120" y="72" width="150" height="22" fill="var(--surface-alt)" stroke="var(--hairline-strong)" stroke-width="1"/>
+            <text x="278" y="87" font-family="ui-monospace, monospace" font-size="11" fill="var(--muted)">8.33 ms</text>
+
+            <!-- Row 3: 60 Hz Frame Budget (16.67 ms) -->
+            <text x="0" y="127" font-family="ui-monospace, monospace" font-size="11" fill="var(--muted)">60 Hz Budget</text>
+            <rect x="120" y="112" width="300" height="22" fill="var(--surface-alt)" stroke="var(--hairline-strong)" stroke-width="1"/>
+            <text x="355" y="127" font-family="ui-monospace, monospace" font-size="11" fill="var(--muted)">16.67 ms</text>
+
+            <!-- Axis footer -->
+            <text x="120" y="160" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">0 ms</text>
+            <text x="255" y="160" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">8.33 ms</text>
+            <text x="392" y="160" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">16.67 ms</text>
+          </svg>
+        </div>
+
+        <!-- SVG 2: Linear Arena Slab -->
+        <div class="bench-card">
+          <div class="bench-title mono">Linear Arena Slab (7.72 KB Contiguous)</div>
+          <svg viewBox="0 0 460 155" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="7.72 KB contiguous linear arena memory layout for 924 directory entries">
+            <!-- Outer slab container -->
+            <rect x="2" y="24" width="456" height="46" fill="var(--surface)" stroke="var(--hairline-strong)" stroke-width="1"/>
+
+            <!-- Segment 1: Metadata Structs -->
+            <rect x="2" y="24" width="210" height="46" fill="var(--accent)"/>
+            <text x="12" y="45" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="var(--accent-ink)">METADATA STRUCTS</text>
+            <text x="12" y="60" font-family="ui-monospace, monospace" font-size="10" fill="var(--accent-ink)">3.55 KB · 924 entries</text>
+
+            <!-- Segment 2: String Pool -->
+            <rect x="212" y="24" width="168" height="46" fill="var(--surface-alt)" stroke="var(--hairline-strong)" stroke-width="1"/>
+            <text x="222" y="45" font-family="ui-monospace, monospace" font-size="11" font-weight="600" fill="var(--ink)">STRING POOL</text>
+            <text x="222" y="60" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">2.89 KB · UTF-8</text>
+
+            <!-- Segment 3: Index Pointers -->
+            <rect x="380" y="24" width="78" height="46" fill="var(--bg)" stroke="var(--hairline-strong)" stroke-width="1"/>
+            <text x="388" y="45" font-family="ui-monospace, monospace" font-size="10" font-weight="600" fill="var(--ink)">INDEX</text>
+            <text x="388" y="60" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">1.28 KB</text>
+
+            <!-- Technical callouts -->
+            <line x1="2" y1="88" x2="458" y2="88" stroke="var(--hairline)" stroke-width="1"/>
+            <text x="2" y="109" font-family="ui-monospace, monospace" font-size="11" fill="var(--ink)">Single contiguous slab · O(1) bulk reset on directory change</text>
+            <text x="2" y="130" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">0 per-file malloc() calls · 0 heap fragmentation · ~8.5 bytes overhead/entry</text>
+          </svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- =======================================================================
+         02 / SYSTEM ARCHITECTURE (HORIZONTAL DESKTOP + VERTICAL MOBILE SVGS)
+         ======================================================================= -->
+    <section id="architecture" class="section">
+      <div class="section-head mono">
+        <div class="section-kicker"><span>02</span> / SYSTEM ARCHITECTURE</div>
+        <div class="section-meta">C17 CORE → OBJ-C APPKIT → IPC</div>
+      </div>
+
+      <div class="arch-wrap">
+        <!-- Mobile Vertical SVG (< 720px) -->
+        <svg class="arch-vertical" viewBox="0 0 340 390" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Hykl vertical 3-layer system architecture">
+          <!-- Layer 1 -->
+          <rect x="10" y="8" width="320" height="102" fill="var(--surface)" stroke="var(--hairline-strong)" stroke-width="1"/>
+          <rect x="10" y="8" width="4" height="102" fill="var(--accent)"/>
+          <text x="26" y="32" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="var(--accent)">01 // C17 CORE</text>
+          <text x="26" y="54" font-family="ui-monospace, monospace" font-size="11" fill="var(--ink)">VFS Engine &amp; Linear Arena</text>
+          <text x="26" y="74" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">bsdtar safe archive (zip-bomb guard)</text>
+          <text x="26" y="92" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">Spotlight + recursive filesystem walk</text>
+
+          <line x1="170" y1="110" x2="170" y2="136" stroke="var(--accent)" stroke-width="1.5"/>
+          <polygon points="165,132 175,132 170,140" fill="var(--accent)"/>
+
+          <!-- Layer 2 -->
+          <rect x="10" y="142" width="320" height="102" fill="var(--surface)" stroke="var(--hairline-strong)" stroke-width="1"/>
+          <rect x="10" y="142" width="4" height="102" fill="var(--ink)"/>
+          <text x="26" y="166" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="var(--ink)">02 // OBJ-C APPKIT UI</text>
+          <text x="26" y="188" font-family="ui-monospace, monospace" font-size="11" fill="var(--ink)">Flat 1px Hairline Views (ARC)</text>
+          <text x="26" y="208" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">Physical Keycode Router (EN/RU/UA)</text>
+          <text x="26" y="226" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">Quick Look Panel &amp; Batch Rename</text>
+
+          <line x1="170" y1="244" x2="170" y2="270" stroke="var(--accent)" stroke-width="1.5"/>
+          <polygon points="165,266 175,266 170,274" fill="var(--accent)"/>
+
+          <!-- Layer 3 -->
+          <rect x="10" y="276" width="320" height="102" fill="var(--surface)" stroke="var(--hairline-strong)" stroke-width="1"/>
+          <rect x="10" y="276" width="4" height="102" fill="var(--muted)"/>
+          <text x="26" y="300" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="var(--muted)">03 // IPC &amp; SYNC</text>
+          <text x="26" y="322" font-family="ui-monospace, monospace" font-size="11" fill="var(--ink)">hykl:// URL Scheme</text>
+          <text x="26" y="342" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">Live watcher: ~/.config/hykl/theme</text>
+          <text x="26" y="360" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">Zero background daemons</text>
+        </svg>
+
+        <!-- Desktop Horizontal SVG (>= 720px) -->
+        <svg class="arch-horizontal" viewBox="0 0 920 210" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Hykl horizontal 3-layer system architecture">
+          <!-- Layer 1 -->
+          <rect x="2" y="24" width="276" height="162" fill="var(--surface)" stroke="var(--hairline-strong)" stroke-width="1"/>
+          <rect x="2" y="24" width="276" height="3" fill="var(--accent)"/>
+          <text x="18" y="56" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="var(--accent)">01 // C17 CORE</text>
+          <text x="18" y="84" font-family="ui-monospace, monospace" font-size="12" font-weight="600" fill="var(--ink)">VFS &amp; Linear Arena</text>
+          <text x="18" y="112" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">• 7.72 KB contiguous directory slab</text>
+          <text x="18" y="132" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">• bsdtar safe archive (zip-bomb guard)</text>
+          <text x="18" y="152" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">• Spotlight + recursive fs walk</text>
+
+          <line x1="278" y1="105" x2="314" y2="105" stroke="var(--accent)" stroke-width="1.5"/>
+          <polygon points="310,100 310,110 320,105" fill="var(--accent)"/>
+
+          <!-- Layer 2 -->
+          <rect x="322" y="24" width="276" height="162" fill="var(--surface)" stroke="var(--hairline-strong)" stroke-width="1"/>
+          <rect x="322" y="24" width="276" height="3" fill="var(--ink)"/>
+          <text x="338" y="56" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="var(--ink)">02 // OBJ-C APPKIT UI</text>
+          <text x="338" y="84" font-family="ui-monospace, monospace" font-size="12" font-weight="600" fill="var(--ink)">Native Minimal (ARC)</text>
+          <text x="338" y="112" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">• Flat 1px hairline views, 0 SwiftUI</text>
+          <text x="338" y="132" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">• Physical Keycode Router (EN/RU/UA)</text>
+          <text x="338" y="152" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">• Quick Look &amp; Batch Rename</text>
+
+          <line x1="598" y1="105" x2="634" y2="105" stroke="var(--accent)" stroke-width="1.5"/>
+          <polygon points="630,100 630,110 640,105" fill="var(--accent)"/>
+
+          <!-- Layer 3 -->
+          <rect x="642" y="24" width="276" height="162" fill="var(--surface)" stroke="var(--hairline-strong)" stroke-width="1"/>
+          <rect x="642" y="24" width="276" height="3" fill="var(--muted)"/>
+          <text x="658" y="56" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="var(--muted)">03 // IPC &amp; SYNC</text>
+          <text x="658" y="84" font-family="ui-monospace, monospace" font-size="12" font-weight="600" fill="var(--ink)">hykl:// &amp; Config</text>
+          <text x="658" y="112" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">• hykl://path URL scheme handler</text>
+          <text x="658" y="132" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">• Live sync via ~/.config/hykl/theme</text>
+          <text x="658" y="152" font-family="ui-monospace, monospace" font-size="10" fill="var(--muted)">• Universal Binary arm64 + x86_64</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- =======================================================================
+         03 / CORE SPECIFICATIONS
+         ======================================================================= -->
+    <section class="section">
+      <div class="section-head mono">
+        <div class="section-kicker"><span>03</span> / CORE SPECIFICATIONS</div>
+        <div class="section-meta">UNIX-WAY · ZERO ELECTRON</div>
+      </div>
+
+      <div class="specs-grid">
+        <article class="spec-card">
+          <div class="spec-key mono">01 // NAVIGATION</div>
+          <h2 class="spec-title">Dual-Pane &amp; Tabs</h2>
+          <p class="spec-desc">Symmetric left/right panes with independent tab stacks, instant directory switching, and live incremental filtering via <code class="mono">/</code>.</p>
+        </article>
+
+        <article class="spec-card">
+          <div class="spec-key mono">02 // INPUT</div>
+          <h2 class="spec-title">Layout-Independent Keymap</h2>
+          <p class="spec-desc">Routes physical hardware keycodes across EN, RU, and UA keyboard layouts. Includes custom shortcut bindings and an instant <code class="mono">?</code> cheat-sheet overlay.</p>
+        </article>
+
+        <article class="spec-card">
+          <div class="spec-key mono">03 // ARCHIVES</div>
+          <h2 class="spec-title">Safe Archive Inspection</h2>
+          <p class="spec-desc">Inspect <code class="mono">.zip</code> and <code class="mono">.tar.*</code> archives inline via native <code class="mono">bsdtar</code> with strict entry-count and decompression-ratio zip-bomb guards.</p>
+        </article>
+
+        <article class="spec-card">
+          <div class="spec-key mono">04 // SEARCH</div>
+          <h2 class="spec-title">Spotlight + Recursive Walk</h2>
+          <p class="spec-desc">Press <code class="mono">f</code> to query indexed macOS Spotlight metadata or fall back to a deterministic C17 recursive filesystem walk.</p>
+        </article>
+
+        <article class="spec-card">
+          <div class="spec-key mono">05 // OPERATIONS</div>
+          <h2 class="spec-title">Batch Rename &amp; Quick Look</h2>
+          <p class="spec-desc">Multi-file pattern renaming via <code class="mono">Cmd+Shift+B</code> and native macOS Quick Look previews on <code class="mono">Space</code> with zero third-party codecs.</p>
+        </article>
+
+        <article class="spec-card">
+          <div class="spec-key mono">06 // INTEGRATION</div>
+          <h2 class="spec-title">Live Theme Sync &amp; IPC</h2>
+          <p class="spec-desc">6 built-in themes synchronized automatically through <code class="mono">~/.config/hykl/theme</code>, plus external directory opening via <code class="mono">hykl://</code>.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- =======================================================================
+         04 / SCREENSHOTS (DROP-IN 1PX HAIRLINE FRAMES)
+         ======================================================================= -->
+    <section id="screenshots" class="section">
+      <div class="section-head mono">
+        <div class="section-kicker"><span>04</span> / INTERFACE CAPTURES</div>
+        <div class="section-meta">MACOS 12+ · APPKIT NATIVE</div>
+      </div>
+
+      <div class="shots-grid">
+        <figure class="shot-slot">
+          <div class="shot-frame mono">
+            <!-- Replace placeholder with <img src="assets/hykl-main.png" alt="Hykl Dual-Pane Interface"> -->
+            <span>SCREENSHOT SLOT 01</span>
+            <span class="section-meta">assets/hykl-main.png (16:10)</span>
+          </div>
+          <figcaption class="shot-caption mono">Dual-pane workspace with live filter and Quick Look.</figcaption>
+        </figure>
+
+        <figure class="shot-slot">
+          <div class="shot-frame mono">
+            <!-- Replace placeholder with <img src="assets/hykl-batch-rename.png" alt="Hykl Batch Rename & Keymap"> -->
+            <span>SCREENSHOT SLOT 02</span>
+            <span class="section-meta">assets/hykl-batch-rename.png (16:10)</span>
+          </div>
+          <figcaption class="shot-caption mono">Batch Rename (Cmd+Shift+B) and safe archive view.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- =======================================================================
+         05 / BUILD & INSTALL
+         ======================================================================= -->
+    <section id="install" class="section">
+      <div class="section-head mono">
+        <div class="section-kicker"><span>05</span> / BUILD &amp; INSTALL</div>
+        <div class="section-meta">XCODE CLT ONLY · UNIVERSAL BINARY</div>
+      </div>
+
+      <div class="install-grid">
+        <div class="install-col">
+          <div class="install-head mono">
+            <span class="install-title">Build from Source (arm64 + x86_64)</span>
+            <button type="button" class="copy-btn" data-copy="cmd-build">COPY</button>
+          </div>
+          <pre class="code-block mono" id="cmd-build">git clone https://github.com/murkatimka/hykl.git
+cd hykl
+make && make install
+# Installs /Applications/Hykl.app (Universal Binary)</pre>
+        </div>
+
+        <div class="install-col">
+          <div class="install-head mono">
+            <span class="install-title">Theme Sync &amp; URL Scheme</span>
+            <button type="button" class="copy-btn" data-copy="cmd-ipc">COPY</button>
+          </div>
+          <pre class="code-block mono" id="cmd-ipc"># Sync active theme live across instances
+echo "braun-graphite" &gt; ~/.config/hykl/theme
+
+# Open directory directly in Hykl
+open "hykl:///usr/bin"</pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =======================================================================
+         06 / ECOSYSTEM INSTRUMENT FAMILY
+         ======================================================================= -->
+    <section class="section" aria-label="Native macOS Ecosystem">
+      <div class="section-head mono">
+        <div class="section-kicker"><span>06</span> / INSTRUMENT FAMILY</div>
+        <div class="section-meta">NATIVE MACOS TOOLCHAIN</div>
+      </div>
+
+      <div class="eco-grid">
+        <div class="eco-card is-current">
+          <div>
+            <div class="eco-name">Hykl <span class="eco-badge mono">Active</span></div>
+            <div class="eco-desc">Dual-pane native file manager (C17 + AppKit).</div>
+          </div>
+          <span class="eco-arrow mono">CURRENT</span>
+        </div>
+
+        <a class="eco-card" data-link="bspm" href="https://github.com/murkatimka/bspm" target="_blank" rel="noopener">
+          <div>
+            <div class="eco-name">bspm</div>
+            <div class="eco-desc">Binary space partitioning window manager for macOS.</div>
+          </div>
+          <span class="eco-arrow mono">GITHUB →</span>
+        </a>
+
+        <a class="eco-card" data-link="spirk" href="https://github.com/murkatimka" target="_blank" rel="noopener">
+          <div>
+            <div class="eco-name">Spirk</div>
+            <div class="eco-desc">Native keyboard launcher · Upcoming.</div>
+          </div>
+          <span class="eco-arrow mono">SOON →</span>
+        </a>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="shell site-footer mono">
+    <div>HYKL · NATIVE MACOS FILE MANAGER · MIT LICENSE</div>
+    <div>
+      <a data-link="github" href="https://github.com/murkatimka/hykl" target="_blank" rel="noopener">GitHub</a> ·
+      <a data-link="releases" href="https://github.com/murkatimka/hykl/releases" target="_blank" rel="noopener">Releases</a> ·
+      <a data-link="issues" href="https://github.com/murkatimka/hykl/issues" target="_blank" rel="noopener">Issues</a>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // =======================================================================
+      // CENTRALIZED LINK & METADATA CONFIG — EDIT ALL EXTERNAL URLS HERE
+      // =======================================================================
+      const HYKL_CONFIG = {
+        links: {
+          github:   'https://github.com/murkatimka/hykl',
+          releases: 'https://github.com/murkatimka/hykl/releases',
+          issues:   'https://github.com/murkatimka/hykl/issues',
+          bspm:     'https://github.com/murkatimka/bspm',
+          spirk:    'https://github.com/murkatimka'
+        },
+        meta: {
+          version: 'v0.4.0',
+          macos:   'macOS 12+',
+          arch:    'arm64/x86_64'
+        }
+      };
+
+      // Hydrate all [data-link] anchors and [data-meta] tags from HYKL_CONFIG
+      document.querySelectorAll('[data-link]').forEach((el) => {
+        const key = el.getAttribute('data-link');
+        if (HYKL_CONFIG.links[key]) {
+          el.setAttribute('href', HYKL_CONFIG.links[key]);
+        }
+      });
+
+      document.querySelectorAll('[data-meta]').forEach((el) => {
+        const key = el.getAttribute('data-meta');
+        if (HYKL_CONFIG.meta[key]) {
+          el.textContent = HYKL_CONFIG.meta[key];
+        }
+      });
+
+      // =======================================================================
+      // LIVE 6-THEME ENGINE (DEFAULT: BRAUN GRAPHITE)
+      // =======================================================================
+      const THEMES = [
+        'braun-graphite',
+        'green-terminal',
+        'nord',
+        'carbon-mono',
+        'solarized-paper',
+        'one-bit'
+      ];
+      let currentThemeIndex = 0;
+
+      const themeReadout = document.getElementById('themeReadout');
+      const themeButtons = document.querySelectorAll('[data-theme-id]');
+
+      function applyTheme(themeId) {
+        const idx = THEMES.indexOf(themeId);
+        if (idx === -1) return;
+        currentThemeIndex = idx;
+        document.documentElement.setAttribute('data-theme', themeId);
+        themeReadout.textContent = themeId;
+        themeButtons.forEach((btn) => {
+          btn.classList.toggle('active', btn.getAttribute('data-theme-id') === themeId);
+        });
+      }
+
+      themeButtons.forEach((btn) => {
+        btn.addEventListener('click', () => applyTheme(btn.getAttribute('data-theme-id')));
+      });
+
+      // =======================================================================
+      // INTERACTIVE MINI-HYKL STATE & DATA
+      // =======================================================================
+      const PANE_DATA = [
+        {
+          activeTab: 0,
+          selected: 1,
+          tabs: [
+            {
+              label: '1: hykl',
+              path: '/Users/murka/src/hykl',
+              time: '0.04 ms',
+              entries: [
+                { name: '../', size: 'DIR', perm: 'drwxr-xr-x', preview: 'Parent directory: /Users/murka/src' },
+                { name: 'src/core/arena.c', size: '3.1 KB', perm: '-rw-r--r--', preview: '/* Linear Arena Allocator (7.72 KB / 924 entries) */\nvoid *hy_arena_alloc(hy_arena *a, size_t n) {\n    size_t aligned = (n + 7u) & ~7u;\n    if (a->offset + aligned > a->cap) return NULL;\n    void *ptr = a->buf + a->offset;\n    a->offset += aligned;\n    return ptr;\n}' },
+                { name: 'src/core/vfs.c', size: '6.4 KB', perm: '-rw-r--r--', preview: '/* POSIX getdirentries64 + Timsort C17 core */\nint hy_vfs_read(const char *path, hy_arena *a);' },
+                { name: 'src/core/bsdtar_safe.c', size: '4.8 KB', perm: '-rw-r--r--', preview: '/* Safe archive inspection with zip-bomb guard */\n#define HY_MAX_ARCHIVE_ENTRIES 65536\n#define HY_MAX_RATIO           100' },
+                { name: 'src/ui/HYPaneView.m', size: '9.2 KB', perm: '-rw-r--r--', preview: '// Objective-C ARC AppKit flat 1px hairline view\n- (void)drawRect:(NSRect)dirtyRect { /* 0 blur, 0 shadow */ }' },
+                { name: 'src/ui/HYKeymap.m', size: '4.1 KB', perm: '-rw-r--r--', preview: '// Hardware keycode router (EN / RU / UA layout independent)\ncase kVK_ANSI_J: [self moveSelection:+1]; break;' },
+                { name: 'Makefile', size: '1.4 KB', perm: '-rw-r--r--', preview: 'CFLAGS = -std=c17 -O3 -Wall -Wextra -arch arm64 -arch x86_64\nFRAMEWORKS = -framework AppKit -framework QuickLookUI' },
+                { name: 'hykl-0.4.0.tar.zst', size: '14.2 KB', perm: '-rw-r--r--', preview: 'Archive (bsdtar safe inspect):\n  Hykl.app/Contents/MacOS/Hykl (Universal Binary)\n  Hykl.app/Contents/Resources/AppIcon.icns' }
+              ]
+            },
+            {
+              label: '2: bspm',
+              path: '/Users/murka/src/bspm',
+              time: '0.03 ms',
+              entries: [
+                { name: '../', size: 'DIR', perm: 'drwxr-xr-x', preview: 'Parent directory: /Users/murka/src' },
+                { name: 'src/tree.c', size: '5.2 KB', perm: '-rw-r--r--', preview: '/* Binary Space Partitioning layout solver (< 0.2 ms) */' },
+                { name: 'src/ax_commit.c', size: '3.9 KB', perm: '-rw-r--r--', preview: '/* AXUIElement frame commit without SIP disable */' },
+                { name: 'bspmrc', size: '0.6 KB', perm: '-rwxr-xr-x', preview: 'bspm config window_gap 8\nbspm config split_ratio 0.52' }
+              ]
+            }
+          ]
+        },
+        {
+          activeTab: 0,
+          selected: 0,
+          tabs: [
+            {
+              label: '1: /usr/bin',
+              path: '/usr/bin',
+              time: '2.16 ms',
+              entries: [
+                { name: 'bsdtar', size: '198 KB', perm: '-rwxr-xr-x', preview: 'Mach-O universal binary (arm64e, x86_64)\nUsed by Hykl for safe archive inspection.' },
+                { name: 'clang', size: '164 KB', perm: '-rwxr-xr-x', preview: 'Apple clang version 16.0.0 (Xcode CLT)' },
+                { name: 'git', size: '164 KB', perm: '-rwxr-xr-x', preview: 'Mach-O universal binary' },
+                { name: 'iconutil', size: '142 KB', perm: '-rwxr-xr-x', preview: 'Compiles AppIcon.iconset into AppIcon.icns' },
+                { name: 'make', size: '164 KB', perm: '-rwxr-xr-x', preview: 'GNU Make 3.81' },
+                { name: 'rsync', size: '382 KB', perm: '-rwxr-xr-x', preview: 'Mach-O universal binary' },
+                { name: 'ssh', size: '812 KB', perm: '-rwxr-xr-x', preview: 'OpenSSH client binary' },
+                { name: 'zsh', size: '1.3 MB', perm: '-rwxr-xr-x', preview: 'Mach-O universal binary (924 total entries in /usr/bin)' }
+              ]
+            },
+            {
+              label: '2: ~/.config/hykl',
+              path: '/Users/murka/.config/hykl',
+              time: '0.01 ms',
+              entries: [
+                { name: 'theme', size: '15 B', perm: '-rw-r--r--', preview: 'braun-graphite' },
+                { name: 'keymap.conf', size: '1.1 KB', perm: '-rw-r--r--', preview: 'bind j move_down\nbind k move_up\nbind / filter_open' }
+              ]
+            }
+          ]
+        }
+      ];
+
+      let activePane = 0;
+      let filterText = '';
+      let filterOpen = false;
+      let quickLookOpen = false;
+      let helpOpen = false;
+
+      const filterBar = document.getElementById('filterBar');
+      const filterInput = document.getElementById('filterInput');
+      const quickLookDrawer = document.getElementById('quickLookDrawer');
+      const qlTitle = document.getElementById('qlTitle');
+      const qlBody = document.getElementById('qlBody');
+      const helpOverlay = document.getElementById('helpOverlay');
+
+      function getVisibleEntries(paneIdx) {
+        const tab = PANE_DATA[paneIdx].tabs[PANE_DATA[paneIdx].activeTab];
+        if (paneIdx === activePane && filterText.trim() !== '') {
+          const q = filterText.trim().toLowerCase();
+          return tab.entries.filter((item) => item.name.toLowerCase().includes(q));
+        }
+        return tab.entries;
+      }
+
+      function renderMiniHykl() {
+        // Update mobile segmented pane toggle
+        document.querySelectorAll('[data-select-pane]').forEach((btn) => {
+          const idx = parseInt(btn.getAttribute('data-select-pane'), 10);
+          btn.classList.toggle('active', idx === activePane);
+        });
+
+        [0, 1].forEach((paneIdx) => {
+          const paneEl = document.querySelector('[data-pane="' + paneIdx + '"]');
+          const state = PANE_DATA[paneIdx];
+          const tab = state.tabs[state.activeTab];
+          const isFocus = paneIdx === activePane;
+
+          paneEl.classList.toggle('is-active', isFocus);
+
+          // Tabs
+          const tabsEl = document.getElementById('tabs-' + paneIdx);
+          tabsEl.innerHTML = state.tabs.map((t, i) =>
+            '<button type="button" class="pane-tab' + (i === state.activeTab ? ' active' : '') + '" data-pane-tab="' + paneIdx + ':' + i + '">' + t.label + '</button>'
+          ).join('');
+
+          // Path & Focus Badge
+          document.getElementById('path-' + paneIdx).textContent = tab.path;
+          document.getElementById('badge-' + paneIdx).textContent = isFocus ? 'FOCUS' : 'IDLE';
+
+          // Entries
+          const entries = getVisibleEntries(paneIdx);
+          if (state.selected >= entries.length) state.selected = Math.max(0, entries.length - 1);
+
+          const listEl = document.getElementById('list-' + paneIdx);
+          if (entries.length === 0) {
+            listEl.innerHTML = '<div class="file-row"><span class="file-name" style="color:var(--muted);">No matching entries</span></div>';
+          } else {
+            listEl.innerHTML = entries.map((item, i) =>
+              '<div class="file-row' + (i === state.selected ? ' selected' : '') + '" data-row="' + paneIdx + ':' + i + '" role="option" aria-selected="' + (i === state.selected) + '">' +
+                '<span class="file-name">' + item.name + '</span>' +
+                '<span class="file-size">' + item.size + '</span>' +
+                '<span class="file-perm">' + item.perm + '</span>' +
+              '</div>'
+            ).join('');
+          }
+
+          // Footer
+          document.getElementById('foot-left-' + paneIdx).textContent = entries.length + ' shown';
+          document.getElementById('foot-right-' + paneIdx).textContent = tab.entries.length + ' entries · ' + tab.time;
+        });
+
+        // Update Quick Look if open
+        if (quickLookOpen) {
+          const entries = getVisibleEntries(activePane);
+          const item = entries[PANE_DATA[activePane].selected];
+          if (item) {
+            qlTitle.textContent = item.name + ' (' + item.size + ')';
+            qlBody.textContent = item.preview;
+          } else {
+            qlTitle.textContent = 'empty';
+            qlBody.textContent = 'No file selected.';
+          }
+        }
+      }
+
+      // Actions
+      function moveSelection(delta) {
+        const entries = getVisibleEntries(activePane);
+        if (entries.length === 0) return;
+        const state = PANE_DATA[activePane];
+        state.selected = (state.selected + delta + entries.length) % entries.length;
+        renderMiniHykl();
+      }
+
+      function switchPane(targetIdx) {
+        activePane = typeof targetIdx === 'number' ? targetIdx : (activePane === 0 ? 1 : 0);
+        renderMiniHykl();
+      }
+
+      function toggleFilter(forceState) {
+        filterOpen = typeof forceState === 'boolean' ? forceState : !filterOpen;
+        filterBar.classList.toggle('open', filterOpen);
+        if (filterOpen) {
+          filterInput.focus();
+        } else {
+          filterText = '';
+          filterInput.value = '';
+          filterInput.blur();
+          renderMiniHykl();
+        }
+      }
+
+      function toggleQuickLook(forceState) {
+        quickLookOpen = typeof forceState === 'boolean' ? forceState : !quickLookOpen;
+        quickLookDrawer.classList.toggle('open', quickLookOpen);
+        renderMiniHykl();
+      }
+
+      function toggleHelp(forceState) {
+        helpOpen = typeof forceState === 'boolean' ? forceState : !helpOpen;
+        helpOverlay.classList.toggle('open', helpOpen);
+      }
+
+      // Click handlers inside Mini-Hykl
+      document.getElementById('miniHykl').addEventListener('click', (e) => {
+        const paneSwitch = e.target.closest('[data-select-pane]');
+        if (paneSwitch) {
+          switchPane(parseInt(paneSwitch.getAttribute('data-select-pane'), 10));
+          return;
+        }
+
+        const tabBtn = e.target.closest('[data-pane-tab]');
+        if (tabBtn) {
+          const parts = tabBtn.getAttribute('data-pane-tab').split(':');
+          const p = parseInt(parts[0], 10);
+          const t = parseInt(parts[1], 10);
+          activePane = p;
+          PANE_DATA[p].activeTab = t;
+          PANE_DATA[p].selected = 0;
+          renderMiniHykl();
+          return;
+        }
+
+        const rowEl = e.target.closest('[data-row]');
+        if (rowEl) {
+          const parts = rowEl.getAttribute('data-row').split(':');
+          const p = parseInt(parts[0], 10);
+          const idx = parseInt(parts[1], 10);
+          activePane = p;
+          PANE_DATA[p].selected = idx;
+          renderMiniHykl();
+          return;
+        }
+
+        const actionBtn = e.target.closest('[data-action]');
+        if (actionBtn) {
+          const act = actionBtn.getAttribute('data-action');
+          if (act === 'down') moveSelection(1);
+          else if (act === 'up') moveSelection(-1);
+          else if (act === 'switch') switchPane();
+          else if (act === 'filter') toggleFilter();
+          else if (act === 'quicklook') toggleQuickLook();
+          else if (act === 'theme') applyTheme(THEMES[(currentThemeIndex + 1) % THEMES.length]);
+          else if (act === 'help') toggleHelp();
+        }
+      });
+
+      filterInput.addEventListener('input', (e) => {
+        filterText = e.target.value;
+        PANE_DATA[activePane].selected = 0;
+        renderMiniHykl();
+      });
+
+      document.getElementById('filterClearBtn').addEventListener('click', () => toggleFilter(false));
+      document.getElementById('qlCloseBtn').addEventListener('click', () => toggleQuickLook(false));
+      document.getElementById('helpCloseBtn').addEventListener('click', () => toggleHelp(false));
+
+      // Layout-Independent Physical Keycode Router (EN / RU / UA)
+      window.addEventListener('keydown', (e) => {
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+        if (e.code === 'Escape') {
+          if (helpOpen) toggleHelp(false);
+          else if (filterOpen) toggleFilter(false);
+          else if (quickLookOpen) toggleQuickLook(false);
+          return;
+        }
+
+        // Ignore shortcuts while typing in the filter input
+        if (document.activeElement === filterInput) return;
+
+        if (e.key === '?' || (e.code === 'Slash' && e.shiftKey)) {
+          e.preventDefault();
+          toggleHelp();
+        } else if (e.code === 'Slash') {
+          e.preventDefault();
+          toggleFilter(true);
+        } else if (e.code === 'KeyJ' || e.code === 'ArrowDown') {
+          e.preventDefault();
+          moveSelection(1);
+        } else if (e.code === 'KeyK' || e.code === 'ArrowUp') {
+          e.preventDefault();
+          moveSelection(-1);
+        } else if (e.code === 'Tab') {
+          e.preventDefault();
+          switchPane();
+        } else if (e.code === 'KeyH') {
+          e.preventDefault();
+          switchPane(0);
+        } else if (e.code === 'KeyL') {
+          e.preventDefault();
+          switchPane(1);
+        } else if (e.code === 'Space') {
+          e.preventDefault();
+          toggleQuickLook();
+        } else if (e.code === 'KeyT') {
+          e.preventDefault();
+          applyTheme(THEMES[(currentThemeIndex + 1) % THEMES.length]);
+        }
+      });
+
+      // =======================================================================
+      // CLIPBOARD COPY (IFRAME-SAFE execCommand)
+      // =======================================================================
+      document.querySelectorAll('[data-copy]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = document.getElementById(btn.getAttribute('data-copy'));
+          if (!target) return;
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = target.textContent;
+            ta.style.position = 'fixed';
+            ta.style.left = '-9999px';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+            const orig = btn.textContent;
+            btn.textContent = 'COPIED';
+            btn.classList.add('copied');
+            setTimeout(() => {
+              btn.textContent = orig;
+              btn.classList.remove('copied');
+            }, 1200);
+          } catch (err) {}
+        });
+      });
+
+      // Initial render
+      renderMiniHykl();
+    })();
+  </script>
+</body>
+</html>
